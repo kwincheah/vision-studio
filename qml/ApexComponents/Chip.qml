@@ -15,7 +15,7 @@ Rectangle {
     radius: Theme.radiusPanel
     color: mouse.containsMouse ? Theme.chromeHover : "transparent"
     border.width: 1
-    border.color: mouse.containsMouse ? "#4e565e" : Theme.chromeOutline
+    border.color: mouse.containsMouse ? Theme.hairlineHover : Theme.chromeOutline
 
     Row {
         anchors.verticalCenter: parent.verticalCenter

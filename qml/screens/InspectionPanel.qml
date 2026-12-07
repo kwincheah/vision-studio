@@ -38,7 +38,7 @@ Rectangle {
             font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; font.weight: Font.DemiBold; color: Theme.textPrimary }
         Rectangle {
             width: 26; height: 24; radius: 3; anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
-            color: xMouse.containsMouse ? "#c8ccd0" : "transparent"
+            color: xMouse.containsMouse ? Theme.surface3 : "transparent"
             Icon { anchors.centerIn: parent; name: "close"; size: 12 }
             MouseArea { id: xMouse; anchors.fill: parent; hoverEnabled: true; onClicked: root.closeRequested() }
         }
@@ -91,7 +91,7 @@ Rectangle {
                 AppButton { text: "Save experiment"; width: 140; enabledState: !root.busy; onClicked: if (root.svc) root.svc.saveExperiment(expName.text) }
                 AppButton { text: "Copy text report"; width: 140
                     onClicked: { fileClip.text = root.svc ? root.svc.reportText() : ""; fileClip.selectAll(); fileClip.copy() } } }
-            Rectangle { visible: root.busy; width: parent.width; height: 8; radius: 4; color: "#d0d4d8"
+            Rectangle { visible: root.busy; width: parent.width; height: 8; radius: 4; color: Theme.surface3
                 Rectangle { width: parent.width * (root.svc ? root.svc.progress : 0); height: parent.height; radius: 4; color: Theme.primary } }
             Text { text: root.svc ? root.svc.progressText : ""; font.family: Theme.fontFamily; font.pixelSize: Theme.fontCaption; color: Theme.textMuted }
         }

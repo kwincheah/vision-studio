@@ -55,6 +55,16 @@ def run(argv: Optional[List[str]] = None) -> int:
 
     def release_hardware():
         try:
+            backend.stopAll()
+            backend.engine.stop()
+        except Exception as exc:
+            logger.warning("Error stopping flows during exit: %s", exc)
+        try:
+            from apex_vision.core import comm_manager
+            comm_manager.get_manager().stop_all()
+        except Exception as exc:
+            logger.warning("Error stopping comm devices during exit: %s", exc)
+        try:
             engine._services["appCamera"].shutdown()
             from apex_vision.core.camera_manager import CameraManager
             if CameraManager._instance is not None:

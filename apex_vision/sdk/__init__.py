@@ -149,6 +149,8 @@ class PluginMetadata:
     license: str = "Proprietary"
     dependencies: List[str] = field(default_factory=list)
     tags: List[str] = field(default_factory=list)
+    icon: str = ""
+    color: str = ""
 
     def validate(self) -> List[str]:
         """Validates plugin metadata fields. Returns list of error messages (empty if valid)."""

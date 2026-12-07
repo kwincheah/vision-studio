@@ -15,7 +15,7 @@ DialogFrame {
     property var params: SampleData.moduleParams
     property string toolType: ""
     // The selected module's Display Setup; refreshed with the rest of the dialog.
-    property var display: ({ roi: true, labels: true, boxes: true, colour: "#e4b030" })
+    property var display: ({ roi: true, labels: true, boxes: true, colour: Theme.overlayInk })
     signal drawRequested(string nodeId, string moduleName)
     title: "Module Configuration - " + moduleName + (toolType !== "" ? "  (" + toolType + ")" : "")
     dialogWidth: 680
@@ -72,7 +72,7 @@ DialogFrame {
             width: parent.width
             height: parent.height - 26
             color: Theme.panelAlt
-            border.width: 1; border.color: "#c0c4c8"
+            border.width: 1; border.color: Theme.hairline
 
             // ---- input params
             Column {
@@ -194,14 +194,14 @@ DialogFrame {
                 Row {
                     spacing: 8
                     Repeater {
-                        model: ["#e4b030", "#2fa56a", "#e0585c", "#2b7bb9", "#8a5bd0"]
+                        model: Theme.overlaySwatches
                         delegate: Rectangle {
                             objectName: "displayColour" + index
                             width: 26; height: 26; radius: 4
                             color: modelData
                             readonly property bool chosen: String(root.display.colour).toLowerCase() === modelData
                             border.width: chosen ? 3 : 1
-                            border.color: chosen ? Theme.textPrimary : "#8b959c"
+                            border.color: chosen ? Theme.textPrimary : Theme.fieldBorderHover
                             ToolTip.visible: swatchMouse.containsMouse
                             ToolTip.text: "Draw this module's overlays in " + modelData
                             ToolTip.delay: 400

@@ -59,6 +59,10 @@ chat's title bar at any time. Details, privacy notes and the MCP server are in [
 <img src="docs/screenshots/qml/ai_3_model_picker.png" alt="Switching model from the chat header" width="49%">
 </p>
 
+**Keep plugins tidy in one word-first drawer.** Third-party and domain plugins no longer clutter the left rail with duplicate icons. Instead, all installed plugins sit under a single **Plugins** rail button (with a package count badge) and open into a searchable, collapsible drawer grouped **By Plugin**, **By Domain**, or **All A–Z**, with color-coded monogram badges and canvas accent bars. Press <kbd>Ctrl</kbd>+<kbd>K</kbd> anytime to search across every built-in and plugin module.
+
+![Word-first grouped Plugins drawer](docs/screenshots/qml/plugins_flyout.png)
+
 ## Example: sorting parts
 
 The bundled **Parts Sorter** demo is a complete little inspection: it counts the parts in a
@@ -120,12 +124,12 @@ Send `parts_good.png` instead and the same flow answers `"verdict": "PASS"` with
 
 ## What you can do with it
 
-- **Design flows visually.** 157 built-in modules across 14 categories (plus 7 plugin modules in bundled plugins): acquisition, image processing (crop, resize / rotate, brightness, edge
+- **Design flows visually.** 157 built-in modules across 14 categories (plus extensible plugin modules): acquisition, image processing (crop, resize / rotate, brightness, edge
   detection, filters), location (template match, circle / line search, caliper, Hough), measurement (distances, angles,
   intersections, focus), recognition (barcode, OCR), **deep learning** (classify, segment, anomaly and YOLO detection with your own ONNX models), defect detection, colour, calibration, communication (TCP, UDP,
   serial, Modbus, CSV log) and logic. Every module is listed in [docs/MODULES.md](docs/MODULES.md). Typed ports, no loops, one source per input.
-- **Embed as a headless multi-camera SDK runtime.** The Hikrobot VisionMaster-style Python SDK (`apex_vision.sdk.ApexRuntimeEngine`, `ApexSolution`, `ApexProcedure`, `CameraStreamWorker`) and compiled C++17 native core (`cpp/` / `_apex_core`) execute multi-camera RTSP/video flows concurrently with cross-camera dynamic ONNX micro-batching, per-layer TrueType snapshot overlays (`shelf`, `aisle`, `pose`, `botsort`, `bags`, `motion`), and 10-second rolling MP4 evidence clip writers.
-- **Modular Vision Tracking & VLM Suite (`plugins/theft_recognition_plugin`).** Ships with `ROI Zone Manager`, `Motion Gate`, `YOLO Pose` (17 COCO keypoints), `Context Object Detector`, `BoT-SORT Tracker` (with appearance ReID & trails), `Behavior Gate`, and async cloud/local `VLM` inspection.
+- **Embed as a headless multi-camera SDK runtime.** The Hikrobot VisionMaster-style Python SDK (`apex_vision.sdk.ApexRuntimeEngine`, `ApexSolution`, `ApexProcedure`, `CameraStreamWorker`) and compiled C++17 native core (`cpp/` / `_apex_core`) execute multi-camera RTSP/video flows concurrently with cross-camera dynamic ONNX micro-batching, per-layer TrueType snapshot overlays, and rolling MP4 evidence clip writers.
+- **Extend with external plugins.** The core repository ships lightweight template plugins (`add_offset_example`, `sample_sobel_edge_plugin`), while domain suites install cleanly as external add-ons via **Tools → Plugin Manager → Install from GitHub** or by dropping a plugin folder into `plugins/`. See [docs/PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md).
 - **Run on real or fake images.** Single shot, or loop over a folder of images; the Run button turns into Stop while it works.
   Flows run on a background worker, so the window stays responsive.
 - **See results at a glance.** Per-module PASS/FAIL, timings, overlays on the image, and a table of every module's outputs.
@@ -135,6 +139,21 @@ Send `parts_good.png` instead and the same flow answers `"verdict": "PASS"` with
 - **Save everything as plain files.** Projects are saved as `.apex` files, which are readable **XML** (older `.vmp` JSON projects still open); see [docs/XML_FORMAT.md](docs/XML_FORMAT.md).
 - **Call it from other programs.** `python main.py serve` runs your saved flows behind a local HTTP API: send an image, get PASS / FAIL and every measurement back as JSON ([docs/API.md](docs/API.md)).
 - **Extend it.** Drop a plugin into `plugins/` to add your own modules ([docs/PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md)).
+
+## External & Additional Plugins
+
+The core repository keeps `plugins/` minimal with two starter examples (`add_offset_example` and `sample_sobel_edge_plugin`). Production and domain-specific plugin suites are maintained in separate repositories and can be installed via **Tools → Plugin Manager → Install from GitHub** or placed into `~/.apex_vision/plugins/`:
+
+| Plugin / Suite | Repository | What it adds |
+|---|---|---|
+| **Modular Vision Tracking & VLM Suite** | [kwincheah/store-guard](https://github.com/kwincheah/store-guard) | Multi-camera RTSP tracking, `ROI Zone Manager`, `Motion Gate`, `YOLO Pose`, `Context Object Detector`, `BoT-SORT Tracker` (ReID & trails), `Behavior Gate`, and async cloud/local `VLM` / `VLM Audit` |
+| **Satellite GEOINT & Earth Observation** | [kwincheah/ytl-power-satellite-geoint](https://github.com/kwincheah/ytl-power-satellite-geoint) | Real Sentinel-2 STAC scene ingestion, spectral/HSV solar & roof filtering, geospatial area & capacity estimation, and consensus variance branching |
+
+## Real-World Sample Usage: Wardex
+
+[Wardex (StoreGuard)](https://github.com/kwincheah/store-guard) is a production multi-camera retail loss-prevention application built on top of Apex Vision Studio's headless Python SDK (`ApexRuntimeEngine`, `ApexSolution`, `CameraStreamWorker`), C++17 native acceleration core, and the external Tracking & VLM plugin suite—driving concurrent RTSP feeds, polygon ROI zones, dynamic ONNX micro-batching, and VLM alert verification.
+
+![Wardex live multi-camera monitoring powered by Apex Vision Studio SDK](docs/screenshots/wardex/live_camera_grid.png)
 
 ## Install and run
 
@@ -168,6 +187,7 @@ Optional extras: `pip install ultralytics` for the YOLO module, `pip install rap
 |---|---|
 | **Ctrl+N / O / S** | new / open / save a solution |
 | **Ctrl+G** | open AI Gen |
+| **Ctrl+K** | search all built-in modules and plugins |
 | **Ctrl+Z / Y** | undo / redo (moves, links, parameter edits, renames, AI-built flows) |
 | **Arrows, Shift+Arrows** | on the canvas: select the neighbouring module / move it |
 | **Enter, F2** | configure / rename the selected module |
@@ -188,7 +208,7 @@ apex_vision/tools/      built-in vision, deep-learning, logic, and communication
 apex_vision/flowgen/    AI Gen: module catalogue, spec validator, assistant, MCP server, reference docs
 apex_vision/ui/         the classic widget interface
 cpp/                    C++17 pybind11 native acceleration extension (_apex_core)
-plugins/                bundled plugins (theft_recognition_plugin, add_offset_example, sobel_filter_example)
+plugins/                starter plugin examples (add_offset_example, sample_sobel_edge_plugin); external plugins install here or in ~/.apex_vision/plugins/
 projects/               sample solutions (.apex XML)
 tests/                  pytest suite (2,670+ tests)
 docs/                   guides and specs
@@ -228,7 +248,7 @@ iscc installer_setup.iss                                  # installer (needs Inn
 - AI-generated flows can be wrong. Check regions and thresholds against your own images before running a line with them.
 - Only your messages, the lookups the assistant makes and the flow it is working on go to the AI provider; images never do.
   API keys stay on your machine (optionally in the Windows Credential Manager / Keychain) and never enter project files.
-- The look is a light industrial theme. Product names and manuals mentioned belong to their owners.
+- The interface uses a dark industrial theme. Product names and manuals mentioned belong to their owners.
 
 ## License
 

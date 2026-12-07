@@ -33,7 +33,12 @@ RING_PAIRS = [
     ("primary", "panel", "ring on a panel (buttons, checkboxes)"),
     ("primary", "panelAlt", "ring on a selected tab / alternate panel"),
     ("primary", "fieldBg", "ring on an input well"),
-    ("primary", "buttonBg", "ring on a secondary button"),
+    # Buttons are solid blocks, so their focus ring is white: indigo on the indigo button
+    # is ~1.2:1 and on the neutral block 2.54:1.  White clears 3:1 on all of them.
+    ("inkOnAccent", "buttonBg", "white ring on a secondary button"),
+    ("inkOnAccent", "primary", "white ring on a primary button"),
+    ("inkOnAccent", "runGreen", "white ring on a run button"),
+    ("inkOnAccent", "stopRed", "white ring on a stop button"),
     ("primary", "card", "ring on a node card"),
     ("focusOnChrome", "chromeDark", "ring on the dark toolbar"),
     ("focusOnChrome", "chrome", "ring on the menu strip"),

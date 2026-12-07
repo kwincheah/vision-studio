@@ -38,6 +38,7 @@ from apex_vision.tools.recognition import (
 )
 from apex_vision.tools.object_detection import ObjectDetectionTool
 from apex_vision.tools.deep_learning import DLClassifyTool, DLSegmentTool, DLAnomalyTool
+from apex_vision.tools.decision_gate import DecisionGateTool
 from apex_vision.tools import vm_image, vm_boxes, vm_color, vm_location, vm_lines, vm_location2, vm_measure, vm_calib, vm_calc, vm_logic, vm_defect, vm_defect2, vm_acquire, vm_recog, vm_dl2, vm_group  # noqa: F401  (modules from the VisionMaster guide)
 from apex_vision.tools.color_processing import (
     ColorExtractionTool,
@@ -139,7 +140,7 @@ ALL_TOOLS = [
     P2LMeasureTool, AngleMeasureTool, LineIntersectionTool,
     HoughDetectTool,
     UDPSendTool, SerialSendTool, ModbusWriteTool, DataLogTool,
-    DLClassifyTool, DLSegmentTool, DLAnomalyTool,
+    DLClassifyTool, DLSegmentTool, DLAnomalyTool, DecisionGateTool,
 ]
 
 

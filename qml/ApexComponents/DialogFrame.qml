@@ -82,7 +82,7 @@ Item {
 
     // scrim - clicking outside does not dismiss (these dialogs hold edits)
     // the wheel is taken too, so it can never reach the canvas or image view underneath (they would zoom)
-    Rectangle { anchors.fill: parent; color: "#80000000"; MouseArea { anchors.fill: parent; onWheel: function (w) { w.accepted = true } } }
+    Rectangle { anchors.fill: parent; color: "#99000000"; MouseArea { anchors.fill: parent; onWheel: function (w) { w.accepted = true } } }
 
     Rectangle {
         id: panel
@@ -106,7 +106,7 @@ Item {
             radius: Theme.radiusPanel
             color: Theme.panelHeader
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: Theme.radiusPanel; color: parent.color }
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#c0c4c8" }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.hairline }
             Text {
                 x: 14
                 anchors.verticalCenter: parent.verticalCenter
@@ -121,7 +121,7 @@ Item {
                 width: 24; height: 24; radius: Theme.radiusControl
                 anchors.right: parent.right; anchors.rightMargin: 6
                 anchors.verticalCenter: parent.verticalCenter
-                color: closeMouse.containsMouse ? "#c8ccd0" : "transparent"
+                color: closeMouse.containsMouse ? Theme.surface3 : "transparent"
                 Icon { anchors.centerIn: parent; name: "close"; size: 14 }
                 MouseArea { id: closeMouse; anchors.fill: parent; hoverEnabled: true; onClicked: root.closed() }
             }
@@ -141,7 +141,7 @@ Item {
             anchors.bottom: parent.bottom
             width: parent.width
             height: buttonRow.children.length > 0 ? 52 : 0
-            Rectangle { visible: footer.height > 0; width: parent.width; height: 1; color: "#d0d4d8" }
+            Rectangle { visible: footer.height > 0; width: parent.width; height: 1; color: Theme.hairline }
             Row {
                 id: buttonRow
                 anchors.right: parent.right

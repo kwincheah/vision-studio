@@ -127,15 +127,20 @@ def fetch_models(provider_id: str, key: str, base_url: str = "", http_client: An
         if key:
             headers["Authorization"] = f"Bearer {key}"
     client = http_client or httpx.Client(timeout=timeout)
+    owns_client = http_client is None
     try:
-        resp = client.get(url, headers=headers)
-    except httpx.HTTPError as exc:
-        raise ConnectionError(f"Could not reach {base}: {type(exc).__name__}") from None
-    if resp.status_code in (401, 403):
-        raise PermissionError("The server rejected the API key.")
-    if resp.status_code >= 400:
-        raise RuntimeError(f"The server answered {resp.status_code}.")
-    data = resp.json()
-    items = data.get("data", data.get("models", []))
-    ids = [(i.get("id") or i.get("name") or "").removeprefix("models/") for i in items if isinstance(i, dict)]
-    return sorted({i for i in ids if i and (not chat_only or is_chat_model(provider_id, i))})
+        try:
+            resp = client.get(url, headers=headers)
+        except httpx.HTTPError as exc:
+            raise ConnectionError(f"Could not reach {base}: {type(exc).__name__}") from None
+        if resp.status_code in (401, 403):
+            raise PermissionError("The server rejected the API key.")
+        if resp.status_code >= 400:
+            raise RuntimeError(f"The server answered {resp.status_code}.")
+        data = resp.json()
+        items = data.get("data", data.get("models", []))
+        ids = [(i.get("id") or i.get("name") or "").removeprefix("models/") for i in items if isinstance(i, dict)]
+        return sorted({i for i in ids if i and (not chat_only or is_chat_model(provider_id, i))})
+    finally:
+        if owns_client:
+            client.close()

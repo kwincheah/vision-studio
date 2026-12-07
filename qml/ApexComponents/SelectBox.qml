@@ -88,7 +88,7 @@ Rectangle {
                             text: String(modelData)
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontBody
-                            color: hover.containsMouse ? "#ffffff" : Theme.textPrimary
+                            color: hover.containsMouse ? Theme.textPrimary : Theme.textSecondary
                         }
                         MouseArea {
                             id: hover

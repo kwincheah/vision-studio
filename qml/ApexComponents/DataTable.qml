@@ -13,7 +13,7 @@ Rectangle {
     property var columns: []
     property var rows: []
     property int currentRow: -1
-    property int rowHeight: 28
+    property int rowHeight: Theme.tableRowHeight
     property bool mono: false
     property bool wrapCells: false        // long values wrap to two lines instead of being elided
     signal rowClicked(int row)
@@ -75,7 +75,7 @@ Rectangle {
         delegate: Rectangle {
             width: ListView.view.width
             height: root.rowHeight
-            color: index === root.currentRow ? Theme.accentDim : (index % 2 ? "#f1f4f5" : Theme.fieldBg)
+            color: index === root.currentRow ? Theme.accentDim : (index % 2 ? Theme.panel : Theme.fieldBg)
             property var rowData: modelData
             Repeater {
                 model: root.columns
@@ -89,6 +89,7 @@ Rectangle {
                     wrapMode: root.wrapCells ? Text.WordWrap : Text.NoWrap
                     maximumLineCount: root.wrapCells ? 2 : 1
                     font.family: root.mono ? Theme.monoFamily : Theme.fontFamily
+                    font.features: Theme.tabularNums
                     font.pixelSize: Theme.fontBody
                     color: Theme.textPrimary
                 }

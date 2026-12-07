@@ -208,6 +208,21 @@ class ScriptTool(VisionToolBase):
         def _print(*args, sep=" ", end="\n", **_ignored):
             log.append(sep.join(str(a) for a in args) + end)
 
+        glock = context.get("global", {}).get("global_lock")
+
+        def _get_global(name, default=None):
+            if glock is not None:
+                with glock:
+                    return gvars.get(name, default)
+            return gvars.get(name, default)
+
+        def _set_global(name, value):
+            if glock is not None:
+                with glock:
+                    gvars[name] = value
+            else:
+                gvars[name] = value
+
         # One namespace for globals *and* locals: with a separate locals dict, functions and
         # comprehensions defined by the script cannot see `np`, `cv2`, `context`, ...
         script_env = {
@@ -223,8 +238,8 @@ class ScriptTool(VisionToolBase):
             "context": context,
             "outputs": outputs,
             "overlays": overlays,
-            "get_global": lambda name, default=None: gvars.get(name, default),
-            "set_global": lambda name, value: gvars.__setitem__(name, value),
+            "get_global": _get_global,
+            "set_global": _set_global,
             "print": _print,
         }
 

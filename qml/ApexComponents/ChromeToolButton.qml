@@ -25,23 +25,26 @@ Rectangle {
     implicitWidth: 36
     implicitHeight: 32
     radius: Theme.radiusPanel
-    color: {
-        if (kind === "run") return mouse.containsMouse ? Theme.runFillDarkHover : Theme.runFillDark
-        if (kind === "stop") return mouse.containsMouse ? Theme.stopFillDarkHover : Theme.stopFillDark
+    //: One colour for the fill and the border, exactly like AppButton.
+    readonly property color fill: {
+        if (kind === "run") return mouse.containsMouse ? Theme.runGreenHover : Theme.runGreen
+        if (kind === "stop") return mouse.containsMouse ? Theme.stopRedHover : Theme.stopRed
         if (checked) return Theme.accentDim
         return mouse.containsMouse ? Theme.railHover : "transparent"
     }
+    color: fill
     border.width: activeFocus ? 2 : (kind !== "" || checked ? 1 : 0)
-    // On the dark chrome the blue `primary` ring is invisible (1.11:1), so focus uses the
-    // light ring token.  The filled run/stop variants keep their own hue when unfocused.
-    border.color: activeFocus ? Theme.focusOnChrome
-                             : kind === "run" ? Theme.runGreenHover
-                             : kind === "stop" ? Theme.stopRedHover : root.accentColor
+    // The run/stop blocks are solid: an outline in a lighter hue made them look unfilled on
+    // the old light strip, and on the dark one a dim wash with a 1px edge was barely visible.
+    border.color: activeFocus ? Theme.inkOnAccent
+                             : kind !== "" ? fill
+                             : root.accentColor
 
     Icon {
         anchors.centerIn: parent
         name: root.icon
         tone: root.iconTone !== "" ? root.iconTone
+                                  : root.kind !== "" ? "white"
                                   : root.checked ? "dark" : root.tone
         size: 18
     }

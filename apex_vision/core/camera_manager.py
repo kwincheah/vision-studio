@@ -204,7 +204,9 @@ class OpenCVCameraDriver(CameraDriverBase):
             self._cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.75 if self._auto else 0.25)
             if self._auto:
                 for _ in range(8):                # the first frames are dark until the camera has adjusted
-                    self._cap.read()
+                    ret, _ = self._cap.read()
+                    if not ret:
+                        break
         except Exception:
             pass
         self._auto_applied = self._auto

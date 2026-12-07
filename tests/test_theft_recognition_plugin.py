@@ -22,6 +22,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_DIR = os.path.join(ROOT, "plugins", "theft_recognition_plugin")
 PROJECT_PATH = os.path.join(ROOT, "projects", "Theft_Recognition_RTSP.apex")
 
+if not os.path.isdir(PLUGIN_DIR):
+    pytest.skip("External theft_recognition_plugin not installed", allow_module_level=True)
+
 
 @pytest.fixture
 def loaded_theft_plugin():
@@ -877,9 +880,11 @@ def test_apex_dual_trigger_path_b_and_shared_recent_pickups_sheet():
         "Data1": cand,
         "Data2": {},
     })
-    assert "RECENT STORE PICKUPS" in pr.outputs["System_Prompt"]
-    assert "RECENT STORE PICKUPS reference sheet" in pr.outputs["Text"]
-    assert "Trigger Path: shelf_free_tuck" in pr.outputs["Text"]
+    assert "EARLIER AISLE APPEARANCES" in pr.outputs["System_Prompt"]
+    assert "EARLIER AISLE APPEARANCES reference sheet" in pr.outputs["Text"]
+    assert "Trigger Path:" not in pr.outputs["Text"]
+    assert "Localized Shelf Delta:" not in pr.outputs["Text"]
+    assert "Nearby Detected Objects:" not in pr.outputs["Text"]
 
 
 def test_vlm_tool_gemini_truncation_retry(loaded_theft_plugin):

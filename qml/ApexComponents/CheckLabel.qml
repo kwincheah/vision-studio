@@ -22,7 +22,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             color: root.checked ? Theme.accent : Theme.fieldBg
             border.width: root.activeFocus ? 2 : 1
-            border.color: root.activeFocus ? Theme.primary : root.checked ? Theme.accentBorder : "#8b959c"
+            border.color: root.activeFocus ? Theme.primary : root.checked ? Theme.accentBorder : Theme.fieldBorderHover
             Icon { visible: root.checked; anchors.centerIn: parent; name: "check"; size: 12 }
         }
         Text {

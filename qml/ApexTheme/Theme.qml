@@ -3,105 +3,162 @@ import QtQuick 2.15
 
 /*
  * Design tokens for Apex Industrial Vision Studio.
- * Mirrors apex_vision/ui/theme.py (the widget UI) - change a value here and every
- * component and screen follows.
+ *
+ * Dark system: hierarchy comes from a four-step neutral ladder plus 1px hairlines.
+ * No shadows, no glows, no blur, no gradients - if something needs to stand out it moves
+ * up a step or gains a border.
+ *
+ *   canvas    #08090a   app background, flow-graph canvas
+ *   surface1  #0f1011   sidebars, menu strip, toolbars, outer panels
+ *   surface2  #141516   cards, modals, form inputs
+ *   surface3  #191a1b   hover, dropdowns, active tabs
+ *
+ * Every ratio in the comments below is measured WCAG contrast against the surface the
+ * colour is actually drawn on, not eyeballed.
+ *
+ * The widget UI (apex_vision/ui/theme.py) is NOT synced with this file: it still carries
+ * the old light palette and is reachable only via `python main.py --widgets`.
  */
 QtObject {
+    // ---- the neutral ladder ------------------------------------------------------
+    readonly property color canvasStep: "#08090a"
+    readonly property color surface1: "#0f1011"
+    readonly property color surface2: "#141516"
+    readonly property color surface3: "#191a1b"
+    readonly property color hairline: "#23252a"          // dividers: decorative (1.24:1)
+    readonly property color hairlineStrong: "#34343a"    // functional edges: inputs, checkboxes
+    readonly property color hairlineHover: "#4a4d55"
+
     // ---- chrome (menu bar, toolbars, rail, status bar) ---------------------------
-    readonly property color chrome: "#848c94"
-    readonly property color chromeDark: "#646c6c"
-    readonly property color rail: "#505854"
-    readonly property color railHover: "#6a7270"
-    readonly property color chromeOutline: "#6a727a"
-    readonly property color chromeHover: "#98a0a7"
-    readonly property color textOnChrome: "#f0f2f4"
+    // The chrome used to be light grey with dark ink; it is now surface1 with light ink.
+    readonly property color chrome: "#0f1011"
+    readonly property color chromeDark: "#08090a"        // status bar, sits with the canvas
+    readonly property color rail: "#0f1011"
+    readonly property color railHover: "#191a1b"
+    readonly property color chromeOutline: "#23252a"
+    readonly property color chromeHover: "#191a1b"
+    readonly property color textOnChrome: "#f7f8f8"      // 17.4:1 on surface1
 
     // ---- panels and canvas -------------------------------------------------------
-    readonly property color appBg: "#e4e7ea"
-    readonly property color panel: "#ecf0f0"
-    readonly property color panelAlt: "#f8fafb"
-    readonly property color panelHeader: "#d8dcdf"
-    readonly property color canvas: "#b4b8c0"
-    readonly property color canvasDot: "#949aa4"
-    readonly property color viewport: "#201c20"
-    readonly property color viewportText: "#e8eaec"
-    readonly property color card: "#fcfcfc"
+    readonly property color appBg: "#08090a"
+    readonly property color panel: "#0f1011"
+    readonly property color panelAlt: "#141516"
+    readonly property color panelHeader: "#191a1b"
+    readonly property color canvas: "#08090a"            // the flow-graph area
+    readonly property color canvasDot: "#26282e"         // 1.4:1, decorative grid
+    // The image viewport keeps its own step instead of going to #08090a: a near-black
+    // surround measurably shifts how an operator reads defect contrast on a bright part.
+    readonly property color viewport: "#101113"
+    readonly property color viewportText: "#d0d6e0"      // 12.6:1 on viewport
+    readonly property color card: "#141516"
 
     // ---- ink ---------------------------------------------------------------------
-    readonly property color textPrimary: "#1a2024"
-    readonly property color textSecondary: "#414850"
-    readonly property color textMuted: "#515960"
+    readonly property color textPrimary: "#f7f8f8"       // 17.2:1 on surface2
+    readonly property color textSecondary: "#d0d6e0"     // 12.5:1 on surface2
+    readonly property color textMuted: "#8a8f98"         // 5.63:1 - labels and metadata
+    readonly property color textDisabled: "#62666d"      // 3.17:1 - disabled only, never body
+    readonly property color inkPrimary: "#f7f8f8"
+    readonly property color inkSecondary: "#d0d6e0"
+    readonly property color inkMuted: "#8a8f98"
 
-    // ---- accents -----------------------------------------------------------------
-    readonly property color accent: "#e4b030"          // amber selection
-    readonly property color accentHover: "#f0c050"
-    readonly property color accentDim: "#f8e8c8"
-    readonly property color accentBorder: "#6f4a04"
-    readonly property color primaryText: "#005f8c"      // primary-coloured text on light panels (AA contrast)
-    readonly property color primary: "#0078b0"         // default actions, focus
-    // Focus on the dark chrome cannot use `primary`: blue on #646c6c is 1.11:1, i.e. an
-    // invisible ring.  Chrome surfaces take this light ring instead (4.79:1 on chromeDark,
-    // 6.53:1 on the rail).  On the light menu strip (chrome, #848c94) even white only
-    // reaches 3.41:1, which clears the 3:1 non-text target.
-    readonly property color focusOnChrome: "#ffffff"
-    readonly property color primaryHover: "#00719f"     // white text 5.44:1 (was #0a89c4, 3.90:1)
-    readonly property color wire: "#005f8c"
-    // A hairline divider between toolbar groups.  It was the literal "#8a9290" repeated in
-    // two places; at 3.4:1 against chromeDark it clears the 3:1 non-text target.
-    readonly property color chromeDivider: "#8a9290"
-    // A wire port that is a valid drop target while dragging.
-    readonly property color portHot: "#22c55e"
+    // ---- accent ------------------------------------------------------------------
+    // One chromatic accent for the whole UI.  It is a flat indigo, never a gradient, and
+    // never fills a card or a section header - fills only, with white text, plus rings.
+    readonly property color accent: "#5e6ad2"            // 4.24:1 on canvas (non-text 3:1)
+    readonly property color accentHover: "#828fff"       // ring / border emphasis, 6.95:1
+    readonly property color accentDim: "#1b1d2b"         // 12% indigo over surface2 (selected row)
+    readonly property color accentBorder: "#5e6ad2"
+    readonly property color accentText: "#828fff"        // 6.37:1 on surface2 - the only
+                                                         // legible way to write accent text
+    readonly property color primary: "#5e6ad2"           // default action, white text 4.70:1
+    // Hover DARKENS rather than lightening.  Linear lightens (#828fff), which drops white
+    // text to 2.87:1 - below AA for a 12px label.  Darkening keeps it at 5.42:1.
+    readonly property color primaryHover: "#5360c8"
+    readonly property color primaryPressed: "#4a55b8"
+    readonly property color primaryText: "#828fff"
+    readonly property color focusOnChrome: "#828fff"     // 6.4:1 on surface1
+    readonly property color wire: "#3f434a"
+    readonly property color chromeDivider: "#23252a"
+    readonly property color portHot: "#27a644"           // valid drop target
+
+    // ---- data ink (NOT the UI accent) --------------------------------------------
+    // ROIs, boxes, labels and wire colours are data drawn over the image.  Amber stays:
+    // it holds far more contrast over a dark image than indigo, and red/green result boxes
+    // must stay distinguishable from it.  These are exempt from the single-accent rule.
+    readonly property color overlayInk: "#e4b030"
+    readonly property color overlayInkAlt: "#f0c050"
+    //: The colours Display Setup offers for a module's own drawings on the image.
+    readonly property var overlaySwatches: ["#e4b030", "#27a644", "#ef4444", "#5183ac", "#8a70ba"]
+    //: Wash behind a rubber band / drag preview drawn over the image.
+    readonly property color overlayWash: "#22e4b030"
+    //: Content colours for the lens-calibration board.  A chessboard has to stay black and
+    //: white whatever the interface theme is - these are picture content, not chrome.
+    readonly property color calibBoardLight: "#f4f4f4"
+    readonly property color calibBoardDark: "#1c1c1c"
+    //: Translucent washes used for transient states (drop rings, floating hints).
+    readonly property color okWash: "#3327a644"
+    readonly property color errorWash: "#33ef4444"
+    readonly property color deepSurface: "#e6141516"
 
     // ---- inputs ------------------------------------------------------------------
-    readonly property color fieldBg: "#ffffff"
-    readonly property color fieldBorder: "#aab3b9"
-    readonly property color fieldBorderHover: "#7d8991"
-    readonly property color buttonBg: "#f6f8f9"
-    readonly property color buttonHover: "#e8edf0"
-    readonly property color buttonPressed: "#d8dfe3"
+    // Buttons are SOLID blocks: the fill IS the border colour, and the label is white.
+    // These are the neutral (secondary) blocks; the coloured ones are the action tokens
+    // below.  Each fill clears 4.5:1 against white text.
+    readonly property color fieldBg: "#141516"
+    readonly property color fieldBorder: "#34343a"       // functional edge, not a divider
+    readonly property color fieldBorderHover: "#4a4d55"
+    readonly property color buttonBg: "#34373e"          // white text 11.4:1
+    readonly property color buttonHover: "#3d4048"       // white text 10.9:1
+    readonly property color buttonPressed: "#2b2e34"     // white text 14.4:1
 
     // ---- status ------------------------------------------------------------------
-    readonly property color okText: "#076b3a"
-    readonly property color okBg: "#d8f0e2"
-    readonly property color okBorder: "#00754a"
-    readonly property color errorText: "#b81c20"
-    readonly property color errorBg: "#fadadd"
-    readonly property color errorBorder: "#c8161a"
-    readonly property color warnText: "#8a5a0e"
-    readonly property color warnBg: "#fbeccf"
-    readonly property color runGreen: "#15803d"          // white text 5.02:1
-    // Hover used to lighten past AA (#16a34a = 3.30:1 with white).  It now lightens only
-    // as far as the threshold allows, so the affordance survives and the label stays legible.
-    readonly property color runGreenHover: "#1c7a3f"     // white text 5.38:1
-    readonly property color stopRed: "#b91c1c"           // white text 6.47:1
-    readonly property color stopRedHover: "#dc2626"      // white text 4.83:1
-    // Dark filled variants for the chrome strips: the glyph is light, so the fill must be
-    // dark enough for it to read.  These were four hex literals inside ChromeToolButton.
-    readonly property color runFillDark: "#15351f"        // light glyph 11.99:1
-    readonly property color runFillDarkHover: "#1d4d2e"   // light glyph 8.69:1
-    readonly property color stopFillDark: "#3b181c"       // light glyph 14.03:1
-    readonly property color stopFillDarkHover: "#5a242a"  // light glyph 10.88:1
+    // Badges are solid blocks too (fill = border, white text), matching the buttons.
+    // The tints below are for inline/quiet uses such as table cells and hints.
+    readonly property color okText: "#27a644"            // 4.99:1 on its own pill
+    readonly property color okBg: "#16261c"
+    readonly property color okBorder: "#5527a644"
+    readonly property color errorText: "#f87171"         // #ef4444 on the pill is 4.33:1;
+                                                         // the lighter read clears AA
+    readonly property color errorBg: "#2e1b1c"
+    readonly property color errorBorder: "#55ef4444"
+    readonly property color warnText: "#e8a838"          // 7.12:1 on its own pill
+    readonly property color warnBg: "#2d271a"
+    readonly property color warnBorder: "#55e8a838"
+    readonly property color warnSolid: "#9a6614"         // white text 4.90:1 (a badge block)
+    readonly property color runGreen: "#1b7f34"          // white text 5.08:1
+    readonly property color runGreenHover: "#187a2e"     // white text 5.44:1
+    readonly property color runGreenPressed: "#14682a"   // white text 6.90:1
+    readonly property color stopRed: "#d92d20"           // white text 4.83:1
+    readonly property color stopRedHover: "#c92a2a"      // white text 5.46:1
+    readonly property color stopRedPressed: "#b42318"    // white text 6.57:1
+    readonly property color dangerBg: "#b42318"          // destructive action, white text
+    readonly property color dangerBgHover: "#9a1c12"     // white text 8.24:1
+    readonly property color dangerBgPressed: "#801608"
+    readonly property color inkOnAccent: "#ffffff"       // the label on every solid block
 
     // ---- type --------------------------------------------------------------------
     readonly property string fontFamily: "Segoe UI"
     readonly property string monoFamily: "Consolas"
+    // Tabular figures: keeps digits from shifting as values update.  Qt 6.11 supports
+    // font.features, so numerics do not need a monospace family.
+    readonly property var tabularNums: ({ "tnum": 1 })
 
     // ---- script editor -------------------------------------------------------------
-    // Syntax colours, measured against the editor's white well (`fieldBg`, #ffffff) so
-    // every token clears AA even though code is read in dense bursts.
-    readonly property color syntaxKeyword: "#005f8c"    // def / return / if      6.96:1
-    readonly property color syntaxBuiltin: "#7a3e9d"    // print / len / int      6.99:1
-    readonly property color syntaxString: "#0a6b3d"     // 'text'                 6.60:1
-    readonly property color syntaxNumber: "#a4501a"     // 42 / 3.14              5.61:1
-    readonly property color syntaxComment: "#6b7478"    // # note                 4.78:1
-    readonly property color syntaxOperator: "#3c4247"   // + - = ==              10.18:1
-    readonly property color syntaxDef: "#123d63"        // a defined name        11.21:1
-    readonly property color syntaxPlain: "#1b2024"      // ordinary text         16.42:1
-    readonly property color editorGutter: "#f2f4f5"     // line-number column
-    readonly property color editorLineText: "#7c868c"   // line numbers           3.37:1
-    readonly property color editorCurrentLine: "#f4f7f9"  // the caret's line
-    readonly property color editorErrorLine: "#fbe9ea"  // a line the compiler rejects
-    readonly property color editorErrorText: "#8f1d23"
+    // Retuned for the dark well (surface2 #141516).  The old set was measured against a
+    // white editor; every one of these is measured against #141516.
+    readonly property color syntaxKeyword: "#8ab4f8"     // def / return / if      8.68:1
+    readonly property color syntaxBuiltin: "#c39ac9"     // print / len / int      7.65:1
+    readonly property color syntaxString: "#7ee2a8"      // 'text'                11.61:1
+    readonly property color syntaxNumber: "#f0b072"      // 42 / 3.14              9.71:1
+    readonly property color syntaxComment: "#7d828b"     // # note                 4.73:1
+    readonly property color syntaxOperator: "#a8adb6"    // + - = ==               8.11:1
+    readonly property color syntaxDef: "#9ecbff"         // a defined name        10.83:1
+    readonly property color syntaxPlain: "#e6e8ea"       // ordinary text         14.88:1
+    readonly property color editorGutter: "#191a1b"      // line-number column
+    readonly property color editorLineText: "#7d828b"    // line numbers           4.73:1
+    readonly property color editorCurrentLine: "#1a1c1e"  // the caret's line
+    readonly property color editorErrorLine: "#2e1b1c"   // a line the compiler rejects
+    readonly property color editorErrorText: "#f87171"
     readonly property int fontCaption: 11
     readonly property int fontBody: 12
     readonly property int fontLabel: 13
@@ -115,10 +172,12 @@ QtObject {
     readonly property int spBase: 8
     readonly property int spLoose: 12
     readonly property int spSection: 16
-    readonly property int radiusControl: 3
-    readonly property int radiusPanel: 4
-    readonly property int heightControl: 24
+    readonly property int radiusControl: 6
+    readonly property int radiusPanel: 8
+    readonly property int radiusNode: 4          // flow-canvas cards stay tighter than panels
+    readonly property int heightControl: 26
     readonly property int heightButton: 26
+    readonly property int tableRowHeight: 24
     readonly property int heightMenuBar: 31
     readonly property int heightToolbar: 42
     readonly property int heightTabBar: 34
@@ -126,17 +185,19 @@ QtObject {
     readonly property int statusBarHeight: 24
 
     // ---- data-type colours: ports and the wires leaving them share one colour per type ---------
+    // Desaturated ~40% toward the muted ink: full-saturation hues next to one indigo accent
+    // read as decoration.  These stay legible on the canvas (4.85:1 - 7.51:1).
     function portColor(dtype, kind) {
         switch (dtype) {
-        case "IMAGE": return "#2b7bb9"
-        case "VALUE": case "BOOLEAN": return "#e4a020"
-        case "STRING": return "#8a5bd0"
-        case "POINT": return "#d6537a"
-        case "LINE": return "#17a2b8"
-        case "CIRCLE": return "#7cb342"
-        case "REGION": return "#2f9e5a"
-        case "ANY": case "DICT": return "#6b7780"
+        case "IMAGE": return "#5183ac"
+        case "VALUE": case "BOOLEAN": return "#c09950"
+        case "STRING": return "#8a70ba"
+        case "POINT": return "#b86b86"
+        case "LINE": return "#459aab"
+        case "CIRCLE": return "#82a564"
+        case "REGION": return "#539873"
+        case "ANY": case "DICT": return "#77818a"
         }
-        return kind === "image" ? "#2b7bb9" : kind === "value" ? "#e4a020" : kind === "string" ? "#8a5bd0" : "#2f9e5a"
+        return kind === "image" ? "#5183ac" : kind === "value" ? "#c09950" : kind === "string" ? "#8a70ba" : "#539873"
     }
 }

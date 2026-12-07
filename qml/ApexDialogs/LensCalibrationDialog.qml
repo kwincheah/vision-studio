@@ -77,12 +77,12 @@ DialogFrame {
                                 Rectangle { visible: root.viewMode === index; anchors.centerIn: parent; width: 6; height: 6; radius: 3; color: "#fff" }
                                 MouseArea { anchors.fill: parent; anchors.margins: -6; cursorShape: Qt.PointingHandCursor; onClicked: { root.viewMode = index; if (root.lens) root.lens.setMode(modelData) } } }
                             Text { text: modelData; font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; color: Theme.textPrimary } } } }
-                Rectangle { width: parent.width; height: parent.height - 56; color: "#f4f4f4"; border.width: 1; border.color: Theme.fieldBorder; clip: true
+                Rectangle { width: parent.width; height: parent.height - 56; color: Theme.viewport; border.width: 1; border.color: Theme.fieldBorder; clip: true
                     Image { anchors.fill: parent; anchors.margins: 4; fillMode: Image.PreserveAspectFit; cache: false
                         visible: root.lens !== null && root.views.length > 0
                         source: root.lens ? root.lens.previewUrl : "" }
                     Grid { visible: root.lens === null; anchors.centerIn: parent; columns: 9; spacing: 0
-                        Repeater { model: 54; delegate: Rectangle { width: 36; height: 36; color: ((Math.floor(index / 9) + index % 9) % 2) ? "#f4f4f4" : "#1c1c1c" } } }
+                        Repeater { model: 54; delegate: Rectangle { width: 36; height: 36; color: ((Math.floor(index / 9) + index % 9) % 2) ? Theme.calibBoardLight : Theme.calibBoardDark } } }
                     Text { visible: root.lens !== null && root.views.length === 0; anchors.centerIn: parent; text: "Add calibration views to begin"
                         font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; color: Theme.textMuted } }
                 Text { width: parent.width; wrapMode: Text.WordWrap; maximumLineCount: 2; text: root.status; font.family: Theme.fontFamily; font.pixelSize: Theme.fontCaption; color: Theme.textSecondary }
@@ -92,7 +92,7 @@ DialogFrame {
                 width: 270; height: parent.height; spacing: 8
                 SectionLabel { width: parent.width; text: "Calibration Solution" }
                 Rectangle { width: parent.width; height: 30; radius: 3
-                    color: root.result.calibrated ? Theme.okBg : "#fbeccf"
+                    color: root.result.calibrated ? Theme.okBg : Theme.warnBg
                     Text { anchors.centerIn: parent; text: root.result.calibrated ? "CALIBRATED (RMS " + root.result.rms.toFixed(4) + " px)" : "NOT CALIBRATED"
                         font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; font.weight: Font.Bold
                         color: root.result.calibrated ? Theme.okText : Theme.warnText } }

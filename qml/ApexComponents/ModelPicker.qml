@@ -94,9 +94,9 @@ Column {
                 Row {
                     anchors.verticalCenter: parent.verticalCenter; x: 8; spacing: Theme.spBase
                     Text { text: modelData.id; font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody
-                        color: om.containsMouse ? "#ffffff" : Theme.textPrimary }
+                        color: om.containsMouse ? Theme.textPrimary : Theme.textSecondary }
                     Text { visible: (modelData.label || "") !== ""; text: modelData.label; font.family: Theme.fontFamily; font.pixelSize: Theme.fontCaption
-                        color: om.containsMouse ? "#e8f2f8" : Theme.textMuted }
+                        color: om.containsMouse ? Theme.textSecondary : Theme.textMuted }
                 }
                 MouseArea { id: om; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                     onClicked: { var picked = modelData.id; root.expanded = false; root.accepted(picked); field.text = picked } }   // set the text last: it rebuilds this list

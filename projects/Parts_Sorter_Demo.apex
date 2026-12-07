@@ -1,18 +1,18 @@
 <?xml version='1.0' encoding='utf-8'?>
 <ApexSolution version="4.3" name="Parts_Sorter_Demo" active_flow="Parts_Sorter" trigger_flow="Parts_Sorter">
   <GlobalVariables>
-    <Variable name="g_CountOK" type="int" runtime="true">3</Variable>
-    <Variable name="g_CountNG" type="int" runtime="true">0</Variable>
+    <Variable name="g_CountOK" type="int" runtime="true">29</Variable>
+    <Variable name="g_CountNG" type="int" runtime="true">13</Variable>
     <Variable name="g_LotNumber" type="str">LOT-2026-A1</Variable>
     <Variable name="g_TriggerEnable" type="bool">true</Variable>
     <Variable name="g_SmallMax" type="int">2000</Variable>
     <Variable name="g_LargeMin" type="int">8000</Variable>
     <Variable name="g_MinArea" type="int">500</Variable>
     <Variable name="g_RejectElongated" type="bool">true</Variable>
-    <Variable name="g_History" type="str" runtime="true">6,6,6</Variable>
-    <Variable name="g_Total" type="int" runtime="true">3</Variable>
+    <Variable name="g_History" type="str" runtime="true">6,6,6,6,6,6,6,6,6,6</Variable>
+    <Variable name="g_Total" type="int" runtime="true">42</Variable>
     <Variable name="g_LastCount" type="int" runtime="true">6</Variable>
-    <Variable name="g_LastVerdict" type="str" runtime="true">OK</Variable>
+    <Variable name="g_LastVerdict" type="str" runtime="true">NG</Variable>
   </GlobalVariables>
   <Flows>
     <ApexFlow version="4.3" name="Parts_Sorter">
@@ -21,7 +21,7 @@
         <Property name="run_interval_ms" type="float">50.0</Property>
         <Property name="stop_on_ng" type="bool">false</Property>
         <Property name="flow_timeout_ms" type="float">5000.0</Property>
-        <Property name="execution_count" type="int">3</Property>
+        <Property name="execution_count" type="int">42</Property>
       </Properties>
       <Nodes>
         <Node instance_id="node_cam" tool_name="Image Source" name="01_Camera" category="Acquisition" enabled="true">
@@ -164,6 +164,8 @@ outputs["Result"] = count
 outputs["Status"] = verdict
 </Parameter>
             <Parameter name="timeout_ms" type="int">5000</Parameter>
+            <Parameter name="custom_inputs" type="json">[]</Parameter>
+            <Parameter name="custom_outputs" type="json">[]</Parameter>
           </Parameters>
         </Node>
         <Node instance_id="node_track" tool_name="Script" name="07_LotTracker" category="Logic Tools" enabled="true">
@@ -201,6 +203,8 @@ outputs["Result"] = round(mean, 2)
 outputs["Status"] = "OK" if (verdict == "OK" and not drift) else "NG"
 </Parameter>
             <Parameter name="timeout_ms" type="int">5000</Parameter>
+            <Parameter name="custom_inputs" type="json">[]</Parameter>
+            <Parameter name="custom_outputs" type="json">[]</Parameter>
           </Parameters>
         </Node>
         <Node instance_id="node_check" tool_name="Condition Branch" name="08_Count_1_to_8" category="Logic Tools" enabled="true">

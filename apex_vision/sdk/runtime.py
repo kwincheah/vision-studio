@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 import copy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import logging
 import os
@@ -16,6 +16,17 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from apex_vision.core.base_tool import ToolExecutionResult, ToolStatus
+from apex_vision.core.decision_engine import (
+    DEFAULT_NOUL_FALSE_CRITERIA,
+    DEFAULT_NOUL_INSTRUCTIONS,
+    DEFAULT_NOUL_TRUE_CRITERIA,
+    DEFAULT_SCORE_INSTRUCTIONS,
+    DEFAULT_SCORE_RUBRIC,
+    DecisionConfig,
+    DecisionGateWorker,
+    DecisionResult,
+    normalize_decision_resolution,
+)
 from apex_vision.core.dl_engine import get_onnx_execution_capabilities, resolve_onnx_device
 from apex_vision.core.pipeline import FlowConnection, SolutionManager, VisionPipeline
 from apex_vision.core.registry import create_tool_instance
@@ -24,6 +35,8 @@ from apex_vision.sdk.media import RetentionManager, VlmAuditLogger, save_grid_jp
 from apex_vision.sdk.stream_worker import CameraStreamWorker
 
 logger = logging.getLogger("apex_vision.sdk.runtime")
+
+SOLUTION_SCHEMA_VERSION = 3
 
 _DEFAULT_TARGET_CLASSES = (
     "backpack,handbag,suitcase,tote bag,shopping basket,shopping cart,cell phone,smartphone,bottle"
@@ -37,7 +50,8 @@ _NODE_LAYOUT: Dict[str, Tuple[float, float]] = {
     "node_bags": (1020.0, 40.0),
     "node_tracker": (1020.0, 240.0),
     "node_behavior": (1280.0, 140.0),
-    "node_vlm": (1540.0, 140.0),
+    "node_decision": (1540.0, 140.0),
+    "node_vlm": (1800.0, 140.0),
 }
 
 
@@ -89,17 +103,46 @@ def get_theft_submodule(mod_suffix: str) -> Any:
     return mod
 
 
-def get_device_capabilities() -> Dict[str, Any]:
-    """Probe ONNX Runtime CUDA provider and PyTorch CUDA hardware availability."""
-    providers: List[str] = []
-    onnx_cuda = False
-    try:
-        import onnxruntime as ort
+_NVIDIA_SMI_LOCK = threading.Lock()
+_NVIDIA_SMI_CHECKED = False
+_NVIDIA_SMI_GPU_NAME = ""
 
-        providers = list(ort.get_available_providers())
-        onnx_cuda = "CUDAExecutionProvider" in providers
-    except Exception:
-        providers = []
+
+def _probe_nvidia_smi_gpu_name() -> str:
+    global _NVIDIA_SMI_CHECKED, _NVIDIA_SMI_GPU_NAME
+    if _NVIDIA_SMI_CHECKED:
+        return _NVIDIA_SMI_GPU_NAME
+    with _NVIDIA_SMI_LOCK:
+        if _NVIDIA_SMI_CHECKED:
+            return _NVIDIA_SMI_GPU_NAME
+        _NVIDIA_SMI_CHECKED = True
+        try:
+            import subprocess
+            kwargs: Dict[str, Any] = {
+                "capture_output": True,
+                "text": True,
+                "timeout": 2.0,
+            }
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            res = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                **kwargs,
+            )
+            if res.returncode == 0 and res.stdout:
+                first_line = next((ln.strip() for ln in res.stdout.splitlines() if ln.strip()), "")
+                _NVIDIA_SMI_GPU_NAME = first_line
+        except Exception:
+            _NVIDIA_SMI_GPU_NAME = ""
+        return _NVIDIA_SMI_GPU_NAME
+
+
+def get_device_capabilities() -> Dict[str, Any]:
+    """Probe ONNX Runtime CUDA/DirectML providers and PyTorch/NVIDIA GPU availability."""
+    ort_caps = get_onnx_execution_capabilities()
+    providers = list(ort_caps.get("available_providers") or [])
+    onnx_cuda = bool(ort_caps.get("cuda_available"))
+    onnx_dml = bool(ort_caps.get("dml_available"))
 
     torch_cuda = False
     gpu_name = ""
@@ -112,16 +155,31 @@ def get_device_capabilities() -> Dict[str, Any]:
     except Exception:
         torch_cuda = False
 
+    if not gpu_name:
+        gpu_name = _probe_nvidia_smi_gpu_name()
+
     _, onnx_gpu_active = resolve_onnx_device("auto")
-    using_gpu = bool(onnx_gpu_active or onnx_cuda or torch_cuda)
+    using_gpu = bool(onnx_gpu_active or onnx_cuda or onnx_dml or torch_cuda)
     cuda_available = bool(onnx_cuda or torch_cuda)
 
-    resolved = "cuda" if using_gpu else "cpu"
+    if onnx_cuda or (torch_cuda and not onnx_dml):
+        resolved = "cuda"
+    elif onnx_dml:
+        resolved = "dml"
+    else:
+        resolved = "cpu"
+
     fallback_note = ""
-    if not cuda_available:
-        fallback_note = "CUDA GPU not detected; running ONNX/BoT-SORT on CPUExecutionProvider."
-    elif torch_cuda and not onnx_cuda:
-        fallback_note = "PyTorch CUDA detected, but onnxruntime-gpu CUDAExecutionProvider is unavailable."
+    if not using_gpu:
+        if gpu_name:
+            fallback_note = (
+                f"{gpu_name} detected, but ONNX GPU provider is unavailable "
+                "(install onnxruntime-directml for GTX 10-series/Windows GPU, or onnxruntime-gpu + CUDA 12/cuDNN)."
+            )
+        else:
+            fallback_note = "GPU not detected; running ONNX/BoT-SORT on CPUExecutionProvider."
+    elif torch_cuda and not onnx_cuda and not onnx_dml:
+        fallback_note = "PyTorch CUDA detected, but ONNX GPU provider is unavailable (install onnxruntime-directml or onnxruntime-gpu)."
 
     return {
         "requested_device": "auto",
@@ -129,6 +187,7 @@ def get_device_capabilities() -> Dict[str, Any]:
         "using_gpu": using_gpu,
         "cuda_available": cuda_available,
         "onnx_cuda_available": onnx_cuda,
+        "onnx_dml_available": onnx_dml,
         "torch_cuda_available": torch_cuda,
         "gpu_name": gpu_name,
         "available_providers": providers,
@@ -139,7 +198,7 @@ def get_device_capabilities() -> Dict[str, Any]:
 def normalize_device_request(requested: str) -> str:
     """Normalize user/UI device string into canonical 'auto' or 'cpu' (or explicit 'cuda:N')."""
     raw = str(requested or "auto").strip().lower()
-    if raw in ("", "auto", "gpu", "cuda", "onnx", "onnx-gpu"):
+    if raw in ("", "auto", "gpu", "cuda", "onnx", "onnx-gpu", "dml", "directml"):
         return "auto"
     if raw == "cpu":
         return "cpu"
@@ -149,10 +208,26 @@ def normalize_device_request(requested: str) -> str:
 
 
 def _zone_to_dict(z: Any, idx: int = 0) -> Dict[str, Any]:
+    def _clean_pts(raw_pts: Any) -> List[List[float]]:
+        out: List[List[float]] = []
+        if isinstance(raw_pts, (list, tuple)):
+            for p in raw_pts:
+                if isinstance(p, (list, tuple)) and len(p) >= 2:
+                    try:
+                        out.append([round(max(0.0, min(1.0, float(p[0]))), 6), round(max(0.0, min(1.0, float(p[1]))), 6)])
+                    except (TypeError, ValueError):
+                        continue
+        return out if len(out) >= 3 else []
+
     if isinstance(z, dict):
         name = str(z.get("name") or f"zone_{idx + 1}")
         role = str(z.get("role") or ("aisle" if "aisle" in name.lower() else "shelf")).strip().lower()
+        pts_norm = _clean_pts(z.get("points_norm"))
         rn = z.get("rect_norm")
+        if pts_norm:
+            xs = [p[0] for p in pts_norm]
+            ys = [p[1] for p in pts_norm]
+            rn = [min(xs), min(ys), max(0.0, max(xs) - min(xs)), max(0.0, max(ys) - min(ys))]
         if isinstance(rn, (list, tuple)) and len(rn) == 4:
             x, y, w, h = [round(float(v), 6) for v in rn]
             rect = [
@@ -161,7 +236,10 @@ def _zone_to_dict(z: Any, idx: int = 0) -> Dict[str, Any]:
                 max(1, int(round(w * 1920))),
                 max(1, int(round(h * 1080))),
             ]
-            return {"name": name, "role": role, "rect": rect, "rect_norm": [x, y, w, h]}
+            d = {"name": name, "role": role, "rect": rect, "rect_norm": [x, y, w, h]}
+            if pts_norm:
+                d["points_norm"] = pts_norm
+            return d
         rect = list(z.get("rect") or [0, 0, 0, 0])[:4]
         while len(rect) < 4:
             rect.append(0)
@@ -169,8 +247,13 @@ def _zone_to_dict(z: Any, idx: int = 0) -> Dict[str, Any]:
 
     name = str(getattr(z, "name", f"zone_{idx + 1}") or f"zone_{idx + 1}")
     role = str(getattr(z, "role", "shelf") or "shelf").strip().lower()
+    pts_norm = _clean_pts(getattr(z, "points_norm", None))
     rn = getattr(z, "rect_norm", None)
-    if isinstance(rn, (list, tuple)) and len(rn) == 4:
+    if pts_norm:
+        xs = [p[0] for p in pts_norm]
+        ys = [p[1] for p in pts_norm]
+        x, y, w, h = round(min(xs), 6), round(min(ys), 6), round(max(0.0, max(xs) - min(xs)), 6), round(max(0.0, max(ys) - min(ys)), 6)
+    elif isinstance(rn, (list, tuple)) and len(rn) == 4:
         x, y, w, h = [round(float(v), 6) for v in rn]
     else:
         x = round(float(getattr(z, "x_norm", 0.0) or 0.0), 6)
@@ -183,7 +266,10 @@ def _zone_to_dict(z: Any, idx: int = 0) -> Dict[str, Any]:
         max(1, int(round(w * 1920))),
         max(1, int(round(h * 1080))),
     ]
-    return {"name": name, "role": role, "rect": rect, "rect_norm": [x, y, w, h]}
+    d = {"name": name, "role": role, "rect": rect, "rect_norm": [x, y, w, h]}
+    if pts_norm:
+        d["points_norm"] = pts_norm
+    return d
 
 
 def _zones_equal(a: Sequence[Any], b: Sequence[Any]) -> bool:
@@ -336,6 +422,7 @@ class ApexSolution:
         "node_bags",
         "node_tracker",
         "node_behavior",
+        "node_decision",
         "node_vlm",
     )
 
@@ -374,6 +461,24 @@ class ApexSolution:
 
     def list_procedures(self) -> List[str]:
         return list(self.manager.flows.keys())
+
+    @staticmethod
+    def _decision_node_params(vlm_cfg: Any = None) -> Dict[str, Any]:
+        dg = getattr(vlm_cfg, "decision_gate", None) if vlm_cfg is not None else None
+        return {
+            "enabled": bool(getattr(dg, "enabled", False)) if dg is not None else False,
+            "provider": str(getattr(dg, "provider", "google") or "google") if dg is not None else "google",
+            "model_name": str(getattr(dg, "model_name", "gemini-decision-1") or "gemini-decision-1") if dg is not None else "gemini-decision-1",
+            "api_key": "",
+            "resolution": normalize_decision_resolution(getattr(dg, "resolution", "high") if dg is not None else "high"),
+            "noul_threshold": float(getattr(dg, "noul_threshold", 0.50) or 0.50) if dg is not None else 0.50,
+            "score_threshold": float(getattr(dg, "score_threshold", 1.85) or 1.85) if dg is not None else 1.85,
+            "fail_open": bool(getattr(dg, "fail_open", False)) if dg is not None else False,
+            "timeout_sec": float(getattr(dg, "timeout_sec", 30.0) or 30.0) if dg is not None else 30.0,
+            "noul_instructions": str(getattr(dg, "noul_instructions", DEFAULT_NOUL_INSTRUCTIONS) or DEFAULT_NOUL_INSTRUCTIONS) if dg is not None else DEFAULT_NOUL_INSTRUCTIONS,
+            "score_instructions": str(getattr(dg, "score_instructions", DEFAULT_SCORE_INSTRUCTIONS) or DEFAULT_SCORE_INSTRUCTIONS) if dg is not None else DEFAULT_SCORE_INSTRUCTIONS,
+            "questions_json": str(getattr(dg, "custom_questions_json", "") or "") if dg is not None else "",
+        }
 
     @staticmethod
     def build_camera_pipeline(
@@ -420,7 +525,7 @@ class ApexSolution:
                 "tail_sec": 3.0,
                 "ref_interval_sec": 0.35,
                 "min_zoom_side": 300,
-                "bypass_nodes": "node_pose,node_bags,node_tracker,node_behavior,node_vlm",
+                "bypass_nodes": "node_pose,node_bags,node_tracker,node_behavior,node_decision,node_vlm",
             },
         )
 
@@ -467,21 +572,31 @@ class ApexSolution:
         )
 
         max_seq = max(6, min(16, int(getattr(vlm_cfg, "max_sequence_frames", 14) or 14)))
+        cam_cd = float(getattr(cam, "cooldown_sec", 30.0) or 30.0)
+        use_episode = bool(getattr(getattr(vlm_cfg, "decision_gate", None), "enabled", False))
+        eff_cd = max(cam_cd, 30.0) if use_episode else min(cam_cd, 25.0)
         n_beh = create_tool_instance("Behavior Gate", "node_behavior", "07_Behavior_Gate")
         _set_node_params(
             n_beh,
             {
                 "camera_id": cam_id,
                 "camera_name": cam_name,
-                "dwell_sec": float(getattr(cam, "dwell_sec", 3.0) or 3.0),
-                "release_wait_sec": float(getattr(cam, "release_wait_sec", 3.5) or 3.5),
-                "cooldown_sec": float(getattr(cam, "cooldown_sec", 12.0) or 12.0),
+                "dwell_sec": min(float(getattr(cam, "dwell_sec", 1.5) or 1.5), 1.5),
+                "release_wait_sec": min(float(getattr(cam, "release_wait_sec", 1.5) or 1.5), 1.5),
+                "cooldown_sec": eff_cd,
                 "max_sequence_frames": max_seq,
-                "preview_only": False,
+                "strict_path_b": False,
+                "high_recall_mode": True,
+                "episode_mode": use_episode,
+                "episode_min_dwell_sec": 3.0,
+                "preview_only": bool(getattr(cam, "preview_only", False)),
             },
         )
 
-        n_vlm = create_tool_instance("VLM Audit", "node_vlm", "08_VLM_Audit")
+        n_dec = create_tool_instance("Decision Gate", "node_decision", "08_Decision_Gate")
+        _set_node_params(n_dec, ApexSolution._decision_node_params(vlm_cfg))
+
+        n_vlm = create_tool_instance("VLM Audit", "node_vlm", "09_VLM_Audit")
         _set_node_params(
             n_vlm,
             {
@@ -491,11 +606,13 @@ class ApexSolution:
                 "api_key": "",
                 "temperature": 0.1,
                 "max_tokens": 2048,
-                "timeout_sec": float(getattr(vlm_cfg, "timeout_sec", 25.0) or 25.0),
+                "timeout_sec": float(getattr(vlm_cfg, "timeout_sec", 60.0) or 60.0),
                 "alert_threshold_pct": float(getattr(vlm_cfg, "alert_threshold_pct", 65.0) or 65.0),
                 "use_native_video": bool(getattr(vlm_cfg, "use_native_video", True)),
                 "video_fps": float(getattr(vlm_cfg, "video_fps", 2.0) or 2.0),
                 "max_sequence_frames": max_seq,
+                "media_resolution": str(getattr(vlm_cfg, "media_resolution", "high") or "high"),
+                "thinking_level": str(getattr(vlm_cfg, "thinking_level", "low") or "low"),
                 "disable_reasoning": bool(getattr(vlm_cfg, "disable_reasoning", False)),
                 "dry_run_confidence": float(getattr(vlm_cfg, "dry_run_confidence", 0.85) or 0.85),
             },
@@ -509,6 +626,7 @@ class ApexSolution:
             ("node_bags", n_bags),
             ("node_tracker", n_track),
             ("node_behavior", n_beh),
+            ("node_decision", n_dec),
             ("node_vlm", n_vlm),
         ):
             pipe.add_node(node)
@@ -539,9 +657,12 @@ class ApexSolution:
         _wire_connection(pipe, "node_bags", "Detections", "node_behavior", "Bag_Detections")
         _wire_connection(pipe, "node_roi", "Normalized_Zones", "node_behavior", "Zones")
 
+        _wire_connection(pipe, "node_behavior", "Triggered", "node_decision", "Triggered")
+        _wire_connection(pipe, "node_behavior", "Grid_Image", "node_decision", "Image")
+
         _wire_connection(pipe, "node_behavior", "Candidate", "node_vlm", "Candidate")
         _wire_connection(pipe, "node_behavior", "Grid_Image", "node_vlm", "Grid_Image")
-        _wire_connection(pipe, "node_behavior", "Triggered", "node_vlm", "Triggered")
+        _wire_connection(pipe, "node_decision", "Passed", "node_vlm", "Triggered")
         return pipe
 
     def sync_camera_flow(
@@ -596,17 +717,31 @@ class ApexSolution:
             _set_node_params(pipe.nodes[nid], {"device": norm_dev})
 
         max_seq = max(6, min(16, int(getattr(vlm_cfg, "max_sequence_frames", 14) or 14)))
+        cam_cd = float(getattr(cam, "cooldown_sec", 30.0) or 30.0)
+        use_episode = bool(getattr(getattr(vlm_cfg, "decision_gate", None), "enabled", False))
+        eff_cd = max(cam_cd, 30.0) if use_episode else min(cam_cd, 25.0)
+        _set_node_params(
+            pipe.nodes["node_motion"],
+            {"bypass_nodes": "node_pose,node_bags,node_tracker,node_behavior,node_decision,node_vlm"},
+        )
         _set_node_params(
             pipe.nodes["node_behavior"],
             {
                 "camera_id": cam_id,
                 "camera_name": str(getattr(cam, "name", cam_id) or cam_id),
-                "dwell_sec": float(getattr(cam, "dwell_sec", 3.0) or 3.0),
-                "release_wait_sec": float(getattr(cam, "release_wait_sec", 3.5) or 3.5),
-                "cooldown_sec": float(getattr(cam, "cooldown_sec", 12.0) or 12.0),
+                "dwell_sec": min(float(getattr(cam, "dwell_sec", 1.5) or 1.5), 1.5),
+                "release_wait_sec": min(float(getattr(cam, "release_wait_sec", 1.5) or 1.5), 1.5),
+                "cooldown_sec": eff_cd,
                 "max_sequence_frames": max_seq,
+                "strict_path_b": False,
+                "high_recall_mode": True,
+                "episode_mode": use_episode,
+                "episode_min_dwell_sec": 3.0,
+                "preview_only": bool(getattr(cam, "preview_only", False)),
             },
         )
+        if "node_decision" in pipe.nodes:
+            _set_node_params(pipe.nodes["node_decision"], self._decision_node_params(vlm_cfg))
         _set_node_params(
             pipe.nodes["node_vlm"],
             {
@@ -614,17 +749,67 @@ class ApexSolution:
                 "base_url": str(getattr(vlm_cfg, "base_url", "") or ""),
                 "model_name": str(getattr(vlm_cfg, "model_name", "gemini-2.5-flash") or "gemini-2.5-flash"),
                 "api_key": "",
-                "timeout_sec": float(getattr(vlm_cfg, "timeout_sec", 25.0) or 25.0),
+                "timeout_sec": float(getattr(vlm_cfg, "timeout_sec", 60.0) or 60.0),
                 "alert_threshold_pct": float(getattr(vlm_cfg, "alert_threshold_pct", 65.0) or 65.0),
                 "use_native_video": bool(getattr(vlm_cfg, "use_native_video", True)),
                 "video_fps": float(getattr(vlm_cfg, "video_fps", 2.0) or 2.0),
                 "max_sequence_frames": max_seq,
+                "media_resolution": str(getattr(vlm_cfg, "media_resolution", "high") or "high"),
+                "thinking_level": str(getattr(vlm_cfg, "thinking_level", "low") or "low"),
                 "disable_reasoning": bool(getattr(vlm_cfg, "disable_reasoning", False)),
                 "dry_run_confidence": float(getattr(vlm_cfg, "dry_run_confidence", 0.85) or 0.85),
             },
         )
         self._rebuild_procedure_index()
         return self._procedures[cam_id]
+
+    @property
+    def schema_version(self) -> int:
+        try:
+            return int(self.manager.global_variables.get("schema_version", 1) or 1)
+        except (TypeError, ValueError):
+            return 1
+
+    def upgrade_schema_if_needed(self) -> bool:
+        """Upgrade older `.apex` solutions in-place without overwriting user tuning."""
+        cur = self.schema_version
+        for pipe in self.manager.flows.values():
+            beh = pipe.nodes.get("node_behavior")
+            if beh is not None:
+                params = getattr(beh, "parameters", None) or {}
+                if "strict_path_b" not in params:
+                    beh.set_param("strict_path_b", False)
+                if "high_recall_mode" not in params:
+                    beh.set_param("high_recall_mode", True)
+                if "preview_only" not in params:
+                    beh.set_param("preview_only", False)
+            if "node_behavior" in pipe.nodes and "node_vlm" in pipe.nodes and "node_decision" not in pipe.nodes:
+                n_dec = create_tool_instance("Decision Gate", "node_decision", "08_Decision_Gate")
+                _set_node_params(n_dec, self._decision_node_params(None))
+                pipe.add_node(n_dec)
+                pipe.node_positions["node_decision"] = _NODE_LAYOUT["node_decision"]
+                pipe.node_positions["node_vlm"] = _NODE_LAYOUT["node_vlm"]
+                pipe.nodes["node_vlm"].display_name = "09_VLM_Audit"
+                _wire_connection(pipe, "node_behavior", "Triggered", "node_decision", "Triggered")
+                _wire_connection(pipe, "node_behavior", "Grid_Image", "node_decision", "Image")
+                _wire_connection(pipe, "node_decision", "Passed", "node_vlm", "Triggered")
+            mot = pipe.nodes.get("node_motion")
+            if mot is not None:
+                bp = str((getattr(mot, "parameters", None) or {}).get("bypass_nodes") or "")
+                parts = [p.strip() for p in bp.split(",") if p.strip()]
+                if "node_decision" not in parts and "node_vlm" in parts:
+                    idx = parts.index("node_vlm")
+                    parts.insert(idx, "node_decision")
+                    mot.set_param("bypass_nodes", ",".join(parts))
+            roi = pipe.nodes.get("node_roi")
+            if roi is not None:
+                params = getattr(roi, "parameters", None) or {}
+                raw_zones = params.get("zones")
+                if isinstance(raw_zones, list):
+                    normalized = [_zone_to_dict(z, i) for i, z in enumerate(raw_zones)]
+                    roi.set_param("zones", normalized)
+        self.manager.global_variables["schema_version"] = SOLUTION_SCHEMA_VERSION
+        return cur < SOLUTION_SCHEMA_VERSION
 
     @classmethod
     def build_from_cameras(
@@ -651,6 +836,7 @@ class ApexSolution:
                 device=device,
                 vlm_cfg=vlm_cfg,
             )
+        sol.upgrade_schema_if_needed()
         return sol
 
     def sync_from_cameras(
@@ -676,6 +862,7 @@ class ApexSolution:
                 device=device,
                 vlm_cfg=vlm_cfg,
             )
+        self.upgrade_schema_if_needed()
         self._rebuild_procedure_index()
 
     def to_xml(self) -> str:
@@ -734,6 +921,281 @@ class ApexSolution:
         return cls(mgr, solution_path=solution_path)
 
 
+class DecisionGateDispatcher:
+    """Stage 1.5 pre-filter sitting between Behavior Gate and Stage 2 VlmWorker."""
+
+    def __init__(
+        self,
+        cfg: DecisionConfig,
+        *,
+        vlm_worker: Any,
+        encode_mp4_fn: Callable[..., bytes],
+        audit_logger: Any,
+        emit_fn: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+        on_reject_track: Optional[Callable[[str, int], None]] = None,
+        on_staff_track: Optional[Callable[[str, int, Dict[str, Any]], None]] = None,
+        get_ring_fn: Optional[Callable[[str], Optional[Callable[[], List[Tuple[float, bytes]]]]]] = None,
+        slice_ring_fn: Optional[Callable[..., List[Tuple[float, bytes]]]] = None,
+        is_local_file_fn: Optional[Callable[[str], bool]] = None,
+        per_cam_cooldown_sec: float = 30.0,
+        daily_budget: int = 9000,
+        post_roll_sec: float = 2.0,
+    ):
+        self._cfg = cfg
+        self._vlm_worker = vlm_worker
+        self._encode_mp4_fn = encode_mp4_fn
+        self._audit_logger = audit_logger
+        self._emit_fn = emit_fn
+        self._on_reject_track = on_reject_track
+        self._on_staff_track = on_staff_track
+        self._get_ring_fn = get_ring_fn
+        self._slice_ring_fn = slice_ring_fn
+        self._is_local_file_fn = is_local_file_fn
+        self._per_cam_cooldown_sec = max(0.0, float(per_cam_cooldown_sec))
+        self._daily_budget = max(0, int(daily_budget))
+        self._post_roll_sec = max(0.0, float(post_roll_sec))
+        self._gate_lock = threading.Lock()
+        self._last_dispatch_by_cam: Dict[str, float] = {}
+        self._daily_date: str = ""
+        self._daily_count: int = 0
+        self._stop_evt = threading.Event()
+        self._postroll_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="apex-dg-postroll")
+        self._worker = DecisionGateWorker(
+            cfg,
+            on_decision=self._handle_decision,
+            on_error=self._handle_error,
+        )
+
+    @property
+    def queue_depth(self) -> int:
+        return self._worker.queue_depth + int(getattr(self._vlm_worker, "queue_depth", 0) or 0)
+
+    def update_config(self, cfg: DecisionConfig) -> None:
+        self._cfg = cfg
+        self._worker.update_config(cfg)
+
+    def stop(self, timeout_sec: float = 3.0) -> None:
+        self._stop_evt.set()
+        self._postroll_pool.shutdown(wait=False)
+        self._worker.stop(timeout_sec=timeout_sec)
+
+    def clear_camera_cooldown(self, cam_id: str) -> None:
+        with self._gate_lock:
+            self._last_dispatch_by_cam.pop(str(cam_id or ""), None)
+
+    def _slice_frames(self, candidate: Dict[str, Any], ring_frames: List[Tuple[float, bytes]]) -> List[Tuple[float, bytes]]:
+        sliced = list(ring_frames or ())
+        if callable(self._slice_ring_fn) and len(sliced) >= 2:
+            try:
+                sliced = self._slice_ring_fn(
+                    sliced,
+                    episode_start_ts=candidate.get("episode_start_ts"),
+                    trigger_ts=candidate.get("trigger_ts"),
+                    pre_pad_sec=2.0,
+                    post_pad_sec=2.0,
+                    min_sec=6.0,
+                    max_sec=15.0,
+                )
+            except Exception as exc:
+                logger.debug("DecisionGate ring slice failed: %s", exc)
+        return sliced
+
+    def submit(
+        self,
+        candidate: Dict[str, Any],
+        grid_bgr: np.ndarray,
+        ring_frames: List[Tuple[float, bytes]],
+        cfg_override: Optional[Any] = None,
+    ) -> None:
+        if not self._cfg.enabled:
+            sliced_vlm = self._slice_frames(candidate, list(ring_frames or ()))
+            self._submit_to_vlm(candidate, grid_bgr, sliced_vlm, cfg_override)
+            return
+
+        cam_id = str(candidate.get("camera_id") or "")
+        is_dry = str(self._cfg.provider or "").strip().lower() == "dry_run"
+        is_local = bool(self._is_local_file_fn(cam_id)) if callable(self._is_local_file_fn) else False
+        now_m = time.monotonic()
+        today_str = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        with self._gate_lock:
+            if today_str != self._daily_date:
+                self._daily_date = today_str
+                self._daily_count = 0
+            if not is_dry and self._daily_budget > 0 and self._daily_count >= self._daily_budget:
+                logger.debug("DecisionGate daily budget %d reached; dropping cam=%s", self._daily_budget, cam_id)
+                return
+            if not is_local:
+                last_t = self._last_dispatch_by_cam.get(cam_id)
+                if last_t is not None and (now_m - last_t) < self._per_cam_cooldown_sec:
+                    logger.debug("DecisionGate per-cam cooldown active for cam=%s", cam_id)
+                    return
+            self._last_dispatch_by_cam[cam_id] = now_m
+            if not is_dry:
+                self._daily_count += 1
+
+        ring_fn = self._get_ring_fn(cam_id) if callable(self._get_ring_fn) else None
+        is_local_flush = str(candidate.get("dispatch_cause") or "") == "clip_end_flush"
+        if ring_fn is not None and self._post_roll_sec > 0.0 and not is_local and not is_local_flush and not is_dry and not self._stop_evt.is_set():
+            self._postroll_pool.submit(
+                self._finalize_and_dispatch,
+                candidate,
+                grid_bgr,
+                list(ring_frames or ()),
+                cfg_override,
+                ring_fn,
+            )
+            return
+
+        self._encode_and_submit(candidate, grid_bgr, ring_frames, cfg_override)
+
+    def _finalize_and_dispatch(
+        self,
+        candidate: Dict[str, Any],
+        grid_bgr: np.ndarray,
+        ring_frames: List[Tuple[float, bytes]],
+        cfg_override: Optional[Any],
+        ring_fn: Callable[[], List[Tuple[float, bytes]]],
+    ) -> None:
+        if self._stop_evt.wait(self._post_roll_sec):
+            return
+        try:
+            fresh = list(ring_fn())
+        except Exception:
+            fresh = []
+        chosen = ring_frames
+        if fresh:
+            if not ring_frames:
+                chosen = fresh
+            else:
+                orig_end = float(ring_frames[-1][0])
+                fresh_start = float(fresh[0][0])
+                fresh_end = float(fresh[-1][0])
+                if fresh_end >= orig_end and fresh_start <= orig_end:
+                    chosen = fresh
+        self._encode_and_submit(candidate, grid_bgr, chosen, cfg_override)
+
+    def _encode_and_submit(
+        self,
+        candidate: Dict[str, Any],
+        grid_bgr: np.ndarray,
+        ring_frames: List[Tuple[float, bytes]],
+        cfg_override: Optional[Any],
+    ) -> None:
+        sliced = self._slice_frames(candidate, list(ring_frames or ()))
+
+        res = normalize_decision_resolution(self._cfg.resolution)
+        max_dim = {"low": 512, "medium": 1024, "high": 0}.get(res, 0)
+        mp4_bytes = b""
+        if sliced:
+            try:
+                mp4_bytes = self._encode_mp4_fn(
+                    sliced,
+                    default_fps=4.0,
+                    max_dim=max_dim,
+                    crop_norm=None,
+                )
+            except Exception as exc:
+                logger.debug("DecisionGate MP4 encode failed: %s", exc)
+                mp4_bytes = b""
+
+        if not mp4_bytes:
+            err_msg = "Empty ring buffer / MP4 encoding failed for Decision Gate"
+            self._handle_error((candidate, grid_bgr, sliced, cfg_override), err_msg, 0.0)
+            return
+
+        self._worker.submit((candidate, grid_bgr, sliced, cfg_override), mp4_bytes, cfg_override=self._cfg)
+
+    def _submit_to_vlm(
+        self,
+        candidate: Dict[str, Any],
+        grid_bgr: np.ndarray,
+        ring_frames: List[Tuple[float, bytes]],
+        cfg_override: Optional[Any],
+    ) -> None:
+        if cfg_override is not None:
+            try:
+                self._vlm_worker.submit(candidate, grid_bgr, ring_frames, cfg_override=cfg_override)
+                return
+            except TypeError:
+                pass
+        self._vlm_worker.submit(candidate, grid_bgr, ring_frames)
+
+    def _handle_decision(self, payload: Any, result: DecisionResult) -> None:
+        candidate, grid_bgr, ring_frames, cfg_override = payload
+        cam_id = str(candidate.get("camera_id") or "")
+        tid = int(candidate.get("track_id") or 0)
+        if hasattr(self._audit_logger, "log_decision"):
+            self._audit_logger.log_decision(
+                candidate=candidate,
+                provider=result.provider,
+                model_name=result.model_name,
+                resolution=self._cfg.resolution,
+                escalated=result.escalate,
+                reason=result.reason,
+                answers=result.answers,
+                noul_prob=result.noul_prob,
+                score_val=result.score_val,
+                latency_sec=result.latency_sec,
+            )
+        if callable(self._emit_fn):
+            self._emit_fn(
+                "DECISION_GATE",
+                {
+                    "camera_id": cam_id,
+                    "track_id": tid,
+                    "provider": result.provider,
+                    "model_name": result.model_name,
+                    "escalated": bool(result.escalate),
+                    "reason": result.reason,
+                    "noul_prob": result.noul_prob,
+                    "score_val": result.score_val,
+                    "latency_sec": result.latency_sec,
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+        if result.escalate:
+            candidate["_decision_gate_passed"] = True
+            self._submit_to_vlm(candidate, grid_bgr, ring_frames, cfg_override)
+        elif str(result.reason or "").startswith("worker_restocking") and callable(self._on_staff_track):
+            self._on_staff_track(cam_id, tid, candidate)
+        elif callable(self._on_reject_track):
+            self._on_reject_track(cam_id, tid)
+
+    def _handle_error(self, payload: Any, error_msg: str, latency_sec: float) -> None:
+        candidate, grid_bgr, ring_frames, cfg_override = payload
+        cam_id = str(candidate.get("camera_id") or "")
+        tid = int(candidate.get("track_id") or 0)
+        escalate = bool(self._cfg.fail_open)
+        if hasattr(self._audit_logger, "log_decision"):
+            self._audit_logger.log_decision(
+                candidate=candidate,
+                provider=self._cfg.provider,
+                model_name=self._cfg.model_name,
+                resolution=self._cfg.resolution,
+                escalated=escalate,
+                reason="fail_open" if escalate else "fail_closed",
+                latency_sec=latency_sec,
+                error_msg=error_msg,
+            )
+        if callable(self._emit_fn):
+            self._emit_fn(
+                "DECISION_GATE",
+                {
+                    "camera_id": cam_id,
+                    "track_id": tid,
+                    "provider": self._cfg.provider,
+                    "model_name": self._cfg.model_name,
+                    "escalated": escalate,
+                    "reason": "fail_open" if escalate else "fail_closed",
+                    "error": error_msg,
+                    "latency_sec": latency_sec,
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                },
+            )
+        if escalate:
+            self._submit_to_vlm(candidate, grid_bgr, ring_frames, cfg_override)
+
+
 class ApexRuntimeEngine:
     """Multi-camera real-time runtime orchestrating camera grabbers, Apex Vision flows, and async VLM audit."""
 
@@ -744,27 +1206,44 @@ class ApexRuntimeEngine:
         broadcaster: Any,
         *,
         solution_path: Optional[str | Path] = None,
+        data_dir: Optional[str | Path] = None,
     ):
         self.base_dir = Path(base_dir)
+        env_data_dir = os.environ.get("STOREGUARD_DATA_DIR", "").strip()
+        if data_dir is not None:
+            self.data_dir = Path(data_dir)
+        elif env_data_dir:
+            self.data_dir = Path(env_data_dir)
+        elif solution_path is not None:
+            self.data_dir = Path(solution_path).parent
+        else:
+            self.data_dir = self.base_dir / "runtime_data"
+
         self.cfg = cfg
         self.broadcaster = broadcaster
         self._lock = threading.RLock()
+        self._overlay_lock = threading.Lock()
 
         self.models_dir = self._resolve_dir(cfg.engine.models_dir)
         os.environ["APEX_MODELS_DIR"] = str(self.models_dir)
 
-        evidence_dir = self._resolve_dir(getattr(cfg.engine, "evidence_dir", "runtime_data/evidence"))
-        logs_dir = self._resolve_dir(getattr(cfg.engine, "logs_dir", "runtime_data/logs"))
+        evidence_dir = self._resolve_data_dir(getattr(cfg.engine, "evidence_dir", "evidence"))
+        logs_dir = self._resolve_data_dir(getattr(cfg.engine, "logs_dir", "logs"))
+        vlm_audit_dir = self._resolve_data_dir(getattr(cfg.engine, "vlm_audit_dir", "vlm_audit"))
         self.evidence_dir = evidence_dir
         self.logs_dir = logs_dir
+        self.vlm_audit_dir = vlm_audit_dir
+        self.vlm_audit_dir.mkdir(parents=True, exist_ok=True)
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
 
         if solution_path is not None:
             self.solution_path = Path(solution_path)
         else:
-            self.solution_path = self.base_dir / "runtime_data" / "storeguard.apex"
+            self.solution_path = self.data_dir / "storeguard.apex"
 
         self._vlm_core = get_theft_submodule("vlm_core")
         self._beh_core = get_theft_submodule("behavior_core")
+        self._reid_mod = get_theft_submodule("reid_embedder")
         self._pose_mod = get_theft_submodule("pose_detector_tool")
         self._bag_mod = get_theft_submodule("context_detector_tool")
 
@@ -786,6 +1265,7 @@ class ApexRuntimeEngine:
         self._fallback_note = "" if req_dev == "cpu" else caps.get("fallback_note", "")
 
         self.recent_pickups = self._beh_core.RecentPickupsPool(ttl_sec=120.0, max_entries=24)
+        self.staff_suppression = self._reid_mod.StaffSuppressionCache(ttl_sec=600.0, max_entries=32)
         self.vlm_worker = self._vlm_core.VlmWorker(
             self._vlm_cfg(cfg),
             on_verdict=self._handle_vlm_verdict,
@@ -795,8 +1275,21 @@ class ApexRuntimeEngine:
             evidence_dir,
             retention_days=int(getattr(cfg.engine, "retention_days", 30) or 30),
             max_evidence_gb=float(getattr(cfg.engine, "max_evidence_gb", 20.0) or 20.0),
+            logs_dir=logs_dir,
         )
         self.audit_logger = VlmAuditLogger(logs_dir)
+        self.decision_dispatcher = DecisionGateDispatcher(
+            self._decision_cfg(cfg),
+            vlm_worker=self.vlm_worker,
+            encode_mp4_fn=self._vlm_core.encode_ring_clip_mp4_bytes,
+            audit_logger=self.audit_logger,
+            emit_fn=self._emit,
+            on_reject_track=self._on_decision_reject,
+            on_staff_track=self._on_decision_staff,
+            get_ring_fn=self._get_camera_ring_fn,
+            slice_ring_fn=getattr(self._vlm_core, "slice_episode_ring_frames", None),
+            is_local_file_fn=self._is_camera_local_file,
+        )
 
         self.solution = self._init_or_load_solution(cfg)
 
@@ -822,7 +1315,7 @@ class ApexRuntimeEngine:
         self._use_tensorrt = bool(getattr(eng, "use_tensorrt", True))
         self._decode_backend = str(getattr(eng, "decode_backend", "auto") or "auto")
         raw_ring_w = getattr(eng, "ring_max_width", None)
-        self._ring_max_width = max(0, int(raw_ring_w if raw_ring_w is not None else 1280))
+        self._ring_max_width = max(0, int(raw_ring_w if raw_ring_w is not None else 0))
         os.environ["APEX_TRT_ENABLE"] = "1" if self._use_tensorrt else "0"
         os.environ["APEX_BATCH_MAX"] = str(self._batch_max_size)
         os.environ["APEX_BATCH_WAIT_MS"] = str(self._batch_max_wait_ms)
@@ -833,6 +1326,73 @@ class ApexRuntimeEngine:
         if v is not None:
             return v
         return getattr(getattr(cfg, "engine", None), "vlm", None)
+
+    @classmethod
+    def _decision_cfg(cls, cfg: Any) -> DecisionConfig:
+        vlm = cls._vlm_cfg(cfg)
+        dg = getattr(vlm, "decision_gate", None) if vlm is not None else None
+        vlm_prov = str(getattr(vlm, "provider", "") or "").strip().lower()
+        fallback_key = str(getattr(vlm, "api_key", "") or "") if vlm_prov == "gemini" else ""
+        if dg is None:
+            return DecisionConfig(enabled=False, fallback_api_key=fallback_key)
+        rubric = list(getattr(dg, "score_rubric", None) or DEFAULT_SCORE_RUBRIC)
+        return DecisionConfig(
+            enabled=bool(getattr(dg, "enabled", False)),
+            provider=str(getattr(dg, "provider", "google") or "google"),
+            model_name=str(getattr(dg, "model_name", "gemini-decision-1") or "gemini-decision-1"),
+            api_key=str(getattr(dg, "api_key", "") or ""),
+            fallback_api_key=fallback_key,
+            resolution=normalize_decision_resolution(getattr(dg, "resolution", "high")),
+            timeout_sec=float(getattr(dg, "timeout_sec", 30.0) or 30.0),
+            noul_threshold=float(getattr(dg, "noul_threshold", 0.50) or 0.50),
+            score_threshold=float(getattr(dg, "score_threshold", 1.85) or 1.85),
+            fail_open=bool(getattr(dg, "fail_open", False)),
+            noul_instructions=str(getattr(dg, "noul_instructions", DEFAULT_NOUL_INSTRUCTIONS) or DEFAULT_NOUL_INSTRUCTIONS),
+            noul_true_criteria=str(getattr(dg, "noul_true_criteria", DEFAULT_NOUL_TRUE_CRITERIA) or DEFAULT_NOUL_TRUE_CRITERIA),
+            noul_false_criteria=str(getattr(dg, "noul_false_criteria", DEFAULT_NOUL_FALSE_CRITERIA) or DEFAULT_NOUL_FALSE_CRITERIA),
+            score_instructions=str(getattr(dg, "score_instructions", DEFAULT_SCORE_INSTRUCTIONS) or DEFAULT_SCORE_INSTRUCTIONS),
+            score_rubric=rubric,
+            custom_questions_json=str(getattr(dg, "custom_questions_json", "") or ""),
+        )
+
+    def _get_camera_ring_fn(self, cam_id: str) -> Optional[Callable[[], List[Tuple[float, bytes]]]]:
+        w = self._workers.get(cam_id)
+        return w.snapshot_ring_buffer if w is not None else None
+
+    def _is_camera_local_file(self, cam_id: str) -> bool:
+        w = self._workers.get(cam_id)
+        return bool(w is not None and w.is_local_file)
+
+    def _on_decision_staff(self, cam_id: str, tid: int, candidate: Dict[str, Any]) -> None:
+        try:
+            if self._is_camera_local_file(cam_id):
+                return
+            if cam_id in self.solution:
+                nd_beh = self.solution[cam_id].node("node_behavior")
+                if nd_beh is not None and hasattr(nd_beh, "mark_staff"):
+                    nd_beh.mark_staff(tid, ttl_sec=600.0)
+            emb = candidate.get("person_reid_embedding")
+            if emb is not None and bool(candidate.get("person_crop_informative", True)):
+                self.staff_suppression.record_staff(
+                    cam_id,
+                    emb,
+                    time.monotonic(),
+                    reason="decision_worker_restocking",
+                    ttl_sec=600.0,
+                )
+        except Exception:
+            pass
+
+    def _on_decision_reject(self, cam_id: str, tid: int) -> None:
+        try:
+            if cam_id in self.solution:
+                nd_beh = self.solution[cam_id].node("node_behavior")
+                if nd_beh is not None and hasattr(nd_beh, "mark_decision_rejected"):
+                    nd_beh.mark_decision_rejected(tid, extra_sec=12.0)
+                elif nd_beh is not None and hasattr(nd_beh, "extend_cooldown"):
+                    nd_beh.extend_cooldown(tid, extra_sec=12.0)
+        except Exception:
+            pass
 
     @staticmethod
     def _target_fps(cfg: Any) -> float:
@@ -854,13 +1414,26 @@ class ApexRuntimeEngine:
         p = Path(path_str)
         return p if p.is_absolute() else (self.base_dir / p)
 
+    def _resolve_data_dir(self, path_str: str) -> Path:
+        raw = str(path_str or "").strip()
+        p = Path(raw)
+        if p.is_absolute():
+            return p
+        norm = raw.replace("\\", "/").lstrip("./")
+        if norm == "runtime_data":
+            return self.data_dir
+        if norm.startswith("runtime_data/"):
+            norm = norm[len("runtime_data/"):]
+        return self.data_dir / norm
+
     def _sync_runtime_globals(self) -> None:
         vlm = self._vlm_cfg(self.cfg)
         enabled_cnt = sum(1 for c in getattr(self.cfg, "cameras", ()) if getattr(c, "enabled", True))
         gv = self.solution.manager.global_variables
         with self.solution.manager._globals_lock:
             gv["__recent_pickups__"] = self.recent_pickups
-            gv["__vlm_dispatcher__"] = self.vlm_worker
+            gv["__staff_suppression__"] = self.staff_suppression
+            gv["__vlm_dispatcher__"] = self.decision_dispatcher
             gv["__vlm_api_key__"] = str(getattr(vlm, "api_key", "") or "")
             gv["__vlm_provider__"] = str(getattr(vlm, "provider", "gemini") or "gemini")
             gv["__batch_coalesce__"] = bool(enabled_cnt > 1 and self._batch_max_size > 1)
@@ -872,6 +1445,7 @@ class ApexRuntimeEngine:
         if self.solution_path.is_file():
             try:
                 sol = ApexSolution.load(self.solution_path)
+                was_legacy = sol.schema_version < SOLUTION_SCHEMA_VERSION
                 sol.sync_from_cameras(
                     cfg.cameras,
                     pose_model=pose_path,
@@ -879,6 +1453,16 @@ class ApexRuntimeEngine:
                     device=self._resolved_device,
                     vlm_cfg=vlm,
                 )
+                if was_legacy:
+                    try:
+                        bak = self.solution_path.with_name(
+                            f"{self.solution_path.name}.pre_v{SOLUTION_SCHEMA_VERSION}.bak"
+                        )
+                        if not bak.exists():
+                            bak.write_text(self.solution_path.read_text(encoding="utf-8"), encoding="utf-8")
+                        sol.save(self.solution_path)
+                    except Exception as exc:
+                        logger.debug("Backup/save of upgraded %s skipped: %s", self.solution_path, exc)
                 return sol
             except Exception as exc:
                 logger.warning("Failed to load %s (%s); regenerating clean storeguard.apex", self.solution_path, exc)
@@ -898,7 +1482,24 @@ class ApexRuntimeEngine:
             logger.debug("Initial save of %s skipped: %s", self.solution_path, exc)
         return sol
 
-    def _ensure_camera_slots(self, cfg: Any) -> None:
+    @staticmethod
+    def _stop_workers_detached(workers: List[Any]) -> None:
+        if not workers:
+            return
+        for w in workers:
+            try:
+                evt = getattr(w, "_stop_evt", None)
+                if evt is not None:
+                    evt.set()
+            except Exception:
+                pass
+        for w in workers:
+            try:
+                w.stop(timeout_sec=2.0)
+            except Exception:
+                pass
+
+    def _ensure_camera_slots(self, cfg: Any) -> List[Any]:
         pose_path = self._model_path(getattr(cfg.engine, "pose_model", ""), "yolo11n-pose.onnx")
         bag_path = self._model_path(getattr(cfg.engine, "bag_model", ""), "yolo11n.onnx")
         vlm = self._vlm_cfg(cfg)
@@ -927,11 +1528,12 @@ class ApexRuntimeEngine:
 
         self._sync_runtime_globals()
 
+        workers_to_stop: List[Any] = []
         desired_ids = {c.camera_id for c in cfg.cameras}
         for cid in list(self._workers.keys()):
             if cid not in desired_ids:
                 w = self._workers.pop(cid)
-                w.stop()
+                workers_to_stop.append(w)
                 self._worker_locks.pop(cid, None)
                 self._last_processed_seq.pop(cid, None)
                 self._prev_armed.pop(cid, None)
@@ -949,10 +1551,10 @@ class ApexRuntimeEngine:
             )
             if need_new_worker:
                 if old is not None:
-                    old.stop()
+                    workers_to_stop.append(old)
                 worker = CameraStreamWorker(
                     cam,
-                    ring_buffer_sec=10.0,
+                    ring_buffer_sec=20.0,
                     ring_fps=fps_ring,
                     on_health_change=lambda payload: self._emit("CAMERA_HEALTH", payload),
                     decode_backend=self._decode_backend,
@@ -969,6 +1571,7 @@ class ApexRuntimeEngine:
             elif old is not None:
                 old._cfg.zones = list(cam.zones)
                 old._cfg.name = cam.name
+                old._cfg.preview_only = bool(getattr(cam, "preview_only", False))
                 old._ring_max_width = self._ring_max_width
 
             proc = self.solution[cam.camera_id]
@@ -977,14 +1580,16 @@ class ApexRuntimeEngine:
                 if worker_ref is not None:
                     self.solution.manager.global_variables[f"__ring_fn_{cam.camera_id}"] = worker_ref.snapshot_ring_buffer
                 self.solution.manager.global_variables.setdefault(f"__armed_{cam.camera_id}", False)
-                self.solution.manager.global_variables.setdefault(f"__preview_only_{cam.camera_id}", False)
+                self.solution.manager.global_variables[f"__preview_only_{cam.camera_id}"] = bool(getattr(cam, "preview_only", False))
             if not cam.enabled:
                 proc.reset()
+        return workers_to_stop
 
     def start(self) -> None:
+        workers_to_stop: List[Any] = []
         with self._lock:
             self._stop_evt.clear()
-            self._ensure_camera_slots(self.cfg)
+            workers_to_stop = self._ensure_camera_slots(self.cfg)
             if self._exec_pool is None:
                 self._exec_pool = ThreadPoolExecutor(
                     max_workers=self._worker_threads,
@@ -1000,6 +1605,7 @@ class ApexRuntimeEngine:
                     daemon=True,
                 )
                 self._scheduler_thread.start()
+        self._stop_workers_detached(workers_to_stop)
         self._emit("ENGINE_METRICS", self.get_health())
 
     def stop(self) -> None:
@@ -1014,15 +1620,18 @@ class ApexRuntimeEngine:
             self._scheduler_thread.join(timeout=3.0)
         if pool is not None:
             pool.shutdown(wait=True, cancel_futures=True)
+        self.decision_dispatcher.stop()
         self.vlm_worker.stop()
 
     def reload_config(self, new_cfg: Any) -> int:
+        workers_to_stop: List[Any] = []
         with self._lock:
             old_dev = self.cfg.engine.device
             old_threads = self._worker_threads
             self.cfg = new_cfg
             self._apply_scaling_settings(new_cfg.engine)
             self.vlm_worker.update_config(self._vlm_cfg(new_cfg))
+            self.decision_dispatcher.update_config(self._decision_cfg(new_cfg))
             if normalize_device_request(new_cfg.engine.device) != normalize_device_request(old_dev):
                 self._apply_device_locked(new_cfg.engine.device)
             if self._exec_pool is not None and self._worker_threads != old_threads:
@@ -1031,7 +1640,7 @@ class ApexRuntimeEngine:
                     max_workers=self._worker_threads,
                     thread_name_prefix="apex-proc",
                 )
-            self._ensure_camera_slots(new_cfg)
+            workers_to_stop = self._ensure_camera_slots(new_cfg)
             for cid, worker in self._workers.items():
                 if worker._cfg.enabled and self._scheduler_thread is not None and self._scheduler_thread.is_alive():
                     worker.start()
@@ -1040,6 +1649,7 @@ class ApexRuntimeEngine:
             except Exception:
                 pass
             active = sum(1 for c in new_cfg.cameras if c.enabled)
+        self._stop_workers_detached(workers_to_stop)
         self._emit("ENGINE_METRICS", self.get_health())
         return active
 
@@ -1068,6 +1678,30 @@ class ApexRuntimeEngine:
                 pass
             return True
 
+    def get_latest_telemetry(self, camera_id: str) -> Optional[Dict[str, Any]]:
+        """Return latest cached tracks, poses, bags, motion ROI, and zone polygons without running extra inference."""
+        with self._lock:
+            cam = next((c for c in self.cfg.cameras if c.camera_id == camera_id), None)
+            if cam is None:
+                return None
+            w_obj = self._workers.get(camera_id)
+            dims = list(getattr(w_obj, "_main_dims", (0, 0)) or (0, 0))
+            zones = [_zone_to_dict(z, i) for i, z in enumerate(getattr(cam, "zones", ()) or ())]
+        with self._overlay_lock:
+            ov = dict(self._latest_overlays.get(camera_id) or {})
+        return {
+            "camera_id": camera_id,
+            "camera_name": str(getattr(cam, "name", camera_id) or camera_id),
+            "preview_only": bool(ov.get("preview_only", getattr(cam, "preview_only", False))),
+            "ts": float(ov.get("ts") or 0.0),
+            "frame_dims": dims,
+            "zones": zones,
+            "motion_roi": list(ov.get("motion_roi") or [0, 0, 0, 0]),
+            "tracks": list(ov.get("tracks") or ()),
+            "poses": list(ov.get("poses") or ()),
+            "bags": list(ov.get("bags") or ()),
+        }
+
     def get_snapshot(
         self,
         camera_id: str,
@@ -1078,9 +1712,10 @@ class ApexRuntimeEngine:
     ) -> Tuple[Optional[bytes], bool]:
         with self._lock:
             worker = self._workers.get(camera_id)
-            ov = self._latest_overlays.get(camera_id) if overlays else None
             cam = next((c for c in self.cfg.cameras if c.camera_id == camera_id), None)
             zones = cam.zones if (overlays and cam is not None) else None
+        with self._overlay_lock:
+            ov = self._latest_overlays.get(camera_id) if overlays else None
         if worker is None:
             return None, False
         from apex_vision.sdk.stream_worker import _parse_overlay_layers
@@ -1140,6 +1775,8 @@ class ApexRuntimeEngine:
                 self.solution[camera_id].reset()
             self._prev_armed[camera_id] = False
             self._latest_overlays.pop(camera_id, None)
+            self.decision_dispatcher.clear_camera_cooldown(camera_id)
+            self.staff_suppression.clear_camera(camera_id)
             with self.solution.manager._globals_lock:
                 self.solution.manager.global_variables[f"__armed_{camera_id}"] = False
                 self.solution.manager.global_variables[f"__preview_only_{camera_id}"] = False
@@ -1247,6 +1884,7 @@ class ApexRuntimeEngine:
             return str(saved)
 
     def load_solution(self, *, path: Optional[str | Path] = None, xml_text: Optional[str] = None) -> Dict[str, Any]:
+        workers_to_stop: List[Any] = []
         with self._lock:
             if xml_text is not None and xml_text.strip():
                 sol = ApexSolution.from_xml(xml_text, solution_path=self.solution_path)
@@ -1256,8 +1894,10 @@ class ApexRuntimeEngine:
                 self.solution_path = target
             self.solution = sol
             self._sync_runtime_globals()
-            self._ensure_camera_slots(self.cfg)
-            return self.get_solution_info()
+            workers_to_stop = self._ensure_camera_slots(self.cfg)
+            info = self.get_solution_info()
+        self._stop_workers_detached(workers_to_stop)
+        return info
 
     def list_procedures(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -1352,7 +1992,7 @@ class ApexRuntimeEngine:
                 "keypoints": list(tr.get("keypoints") or ()),
                 "trail": list(tr.get("trail") or ()),
             })
-        with self._lock:
+        with self._overlay_lock:
             self._latest_overlays[camera_id] = {
                 "ts": time.monotonic(),
                 "tracks": packed,
@@ -1387,8 +2027,10 @@ class ApexRuntimeEngine:
             proc = self.solution[camera_id]
             worker = self._workers.get(camera_id)
 
+        cam_cfg = next((c for c in self.cfg.cameras if c.camera_id == camera_id), None)
         preview_only = bool(
             preview_only
+            or bool(getattr(cam_cfg, "preview_only", False))
             or (worker is not None and worker.is_local_file and worker.clip_detection_done)
         )
         self._sync_runtime_globals()
@@ -1436,6 +2078,21 @@ class ApexRuntimeEngine:
 
         cand = beh_res.outputs.get("Candidate") if beh_res else None
         if isinstance(cand, dict) and (beh_res and beh_res.outputs.get("Triggered")):
+            self._emit(
+                "STAGE1_TRIGGER",
+                {
+                    "camera_id": camera_id,
+                    "camera_name": cand.get("camera_name", ""),
+                    "track_id": int(cand.get("track_id", 0)),
+                    "trigger_mode": str(cand.get("trigger_mode") or ""),
+                    "behaviors": list(cand.get("behaviors") or ()),
+                    "nearby_bags": list(cand.get("nearby_bags") or ()),
+                    "dwell_sec": float(cand.get("dwell_sec") or 0.0),
+                    "shelf_delta_status": str(cand.get("shelf_delta_status") or "none"),
+                    "shelf_delta_score": float(cand.get("shelf_delta_score") or 0.0),
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                },
+            )
             return cand
         return None
 
@@ -1459,19 +2116,44 @@ class ApexRuntimeEngine:
         )
         cam_id = str(candidate.get("camera_id") or "")
         tid = int(candidate.get("track_id", 0))
+        cat_str = str(verdict.get("behavior_category") or "").strip().lower()
+        is_staff_verdict = bool(verdict.get("staff_or_byob_indicator")) or cat_str == "staff_stocking"
+        nd_beh = self.solution[cam_id].node("node_behavior") if cam_id in self.solution else None
+
+        if is_staff_verdict:
+            self.recent_pickups.mark_resolution(cam_id, tid, "returned")
+            if nd_beh is not None and hasattr(nd_beh, "mark_staff"):
+                nd_beh.mark_staff(tid, ttl_sec=180.0)
+            emb = candidate.get("person_reid_embedding")
+            if emb is not None and bool(candidate.get("person_crop_informative", True)):
+                self.staff_suppression.record_staff(cam_id, emb, time.monotonic(), reason=cat_str or "staff")
+        elif cat_str == "regular_browsing" and conf_pct <= 30.0:
+            if nd_beh is not None and hasattr(nd_beh, "extend_cooldown"):
+                nd_beh.extend_cooldown(tid, extra_sec=90.0)
+            emb = candidate.get("person_reid_embedding")
+            if emb is not None and bool(candidate.get("person_crop_informative", True)):
+                self.staff_suppression.record_staff(
+                    cam_id,
+                    emb,
+                    time.monotonic(),
+                    reason="benign_cooldown",
+                    ttl_sec=90.0,
+                )
+
         if dest == "carried_openly":
             self.recent_pickups.mark_resolution(cam_id, tid, "carried_openly")
-            if cam_id in self.solution:
-                nd_beh = self.solution[cam_id].node("node_behavior")
-                if nd_beh is not None and hasattr(nd_beh, "mark_carried_openly"):
-                    nd_beh.mark_carried_openly(tid, ttl_sec=60.0)
-        elif dest in ("returned_to_shelf", "store_basket_or_cart"):
-            self.recent_pickups.mark_resolution(cam_id, tid, "returned")
+            if nd_beh is not None and hasattr(nd_beh, "mark_carried_openly"):
+                nd_beh.mark_carried_openly(tid, ttl_sec=60.0)
+        elif dest in ("returned_to_shelf", "store_basket_or_cart", "no_item_removed"):
+            if dest in ("returned_to_shelf", "store_basket_or_cart"):
+                self.recent_pickups.mark_resolution(cam_id, tid, "returned")
+            if nd_beh is not None and hasattr(nd_beh, "clear_merchandise"):
+                nd_beh.clear_merchandise(tid)
         elif decision == "ALERT":
             self.recent_pickups.mark_resolution(cam_id, tid, "concealed")
 
         event_id = f"{cam_id}_t{tid}_{int(time.time() * 1000)}"
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%dT%H%M%S+0800")
         grid_path = ""
         clip_path = ""
 
@@ -1480,7 +2162,7 @@ class ApexRuntimeEngine:
             clip_res = write_ring_clip_mp4(
                 ring_frames,
                 self.evidence_dir / "clips" / f"{stamp}_{event_id}.mp4",
-                default_fps=self._target_fps(self.cfg),
+                default_fps=4.0,
             )
             clip_path = clip_res or ""
             self.audit_logger.log_verdict(
@@ -1518,7 +2200,7 @@ class ApexRuntimeEngine:
                 decision=decision,
                 conf_pct=conf_pct,
                 threshold_pct=threshold_pct,
-                suppression_reasons=fact_reasons,
+                suppression_reasons=vlm_reasons or fact_reasons,
                 verdict=verdict,
                 event_id="",
                 latency_sec=latency_sec,
@@ -1530,7 +2212,7 @@ class ApexRuntimeEngine:
         model_name = str(getattr(vlm, "model_name", "") or "")
         cam_id = str(candidate.get("camera_id") or "")
         tid = int(candidate.get("track_id", 0))
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stamp = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%dT%H%M%S+0800")
         grid_path = ""
         try:
             grid_path = save_grid_jpeg(
@@ -1586,7 +2268,7 @@ class ApexRuntimeEngine:
                                 recent_pickups=self.recent_pickups,
                                 provider=str(getattr(self._vlm_cfg(self.cfg), "provider", "") or ""),
                             ):
-                                self.vlm_worker.submit(cand, grid_bgr, ring)
+                                self.decision_dispatcher.submit(cand, grid_bgr, ring)
                         nd_beh_reset = self.solution[cam_id].node("node_behavior")
                         if nd_beh_reset is not None and hasattr(nd_beh_reset, "on_video_loop_restart"):
                             nd_beh_reset.on_video_loop_restart()
@@ -1599,6 +2281,11 @@ class ApexRuntimeEngine:
             if seq == self._last_processed_seq.get(cam_id, -1):
                 return False
             self._last_processed_seq[cam_id] = seq
+
+            cam_preview_only = bool(getattr(worker._cfg, "preview_only", False))
+            if cam_preview_only:
+                self._cache_track_overlays(camera_id, [], {}, preview_only=True)
+                return True
 
             preview_only = bool(worker.is_local_file and worker.clip_detection_done)
             self.process_single_frame(cam_id, frame_bgr, ts, preview_only=preview_only)

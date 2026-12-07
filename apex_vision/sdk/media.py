@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import tempfile
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -27,19 +28,59 @@ def save_grid_jpeg(grid_bgr: np.ndarray, out_path: str | Path, quality: int = 88
     return str(p)
 
 
+def resample_ring_frames_uniform(
+    ring_frames: List[Tuple[float, bytes]],
+    target_fps: float = 4.0,
+) -> List[Tuple[float, bytes]]:
+    """Resample variable-rate (ts, jpg) pairs onto a uniform time grid at `target_fps`."""
+    valid: List[Tuple[float, bytes]] = [
+        (float(ts), bytes(jpg))
+        for ts, jpg in (ring_frames or ())
+        if jpg
+    ]
+    if len(valid) < 2:
+        return valid
+    valid.sort(key=lambda item: item[0])
+    t0 = valid[0][0]
+    t_end = valid[-1][0]
+    span = t_end - t0
+    if span <= 0.05:
+        return valid
+
+    fps = max(1.0, min(30.0, float(target_fps or 4.0)))
+    step = 1.0 / fps
+    n_steps = max(2, int(round(span * fps)) + 1)
+    if n_steps > 180:
+        n_steps = 180
+        step = span / float(n_steps - 1)
+
+    out: List[Tuple[float, bytes]] = []
+    idx = 0
+    n_src = len(valid)
+    for i in range(n_steps):
+        target_t = t_end if i == n_steps - 1 else (t0 + i * step)
+        while idx + 1 < n_src and abs(valid[idx + 1][0] - target_t) <= abs(valid[idx][0] - target_t):
+            idx += 1
+        out.append((target_t, valid[idx][1]))
+    return out
+
+
 def write_ring_clip_mp4(
     ring_frames: List[Tuple[float, bytes]],
     out_path: str | Path,
-    default_fps: float = 8.0,
+    default_fps: float = 4.0,
 ) -> Optional[str]:
-    """Decode JPEG ring buffer frames into an MP4 file atomically."""
+    """Decode JPEG ring buffer frames into a uniform-FPS MP4 file atomically."""
     if not ring_frames:
         return None
     p = Path(out_path)
     p.parent.mkdir(parents=True, exist_ok=True)
 
+    fps = max(1.0, min(30.0, float(default_fps or 4.0)))
+    uniform_frames = resample_ring_frames_uniform(ring_frames, target_fps=fps) if len(ring_frames) >= 2 else ring_frames
+
     decoded: List[np.ndarray] = []
-    for _, jpg in ring_frames:
+    for _, jpg in uniform_frames:
         if not jpg:
             continue
         frame = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -50,12 +91,6 @@ def write_ring_clip_mp4(
         return None
 
     h, w = decoded[0].shape[:2]
-    fps = max(1.0, min(30.0, float(default_fps)))
-    if len(ring_frames) >= 2:
-        dt = max(0.1, float(ring_frames[-1][0] - ring_frames[0][0]))
-        est = (len(ring_frames) - 1) / dt
-        if 1.0 <= est <= 30.0:
-            fps = est
 
     tmp = p.with_name(p.stem + ".tmp" + p.suffix)
     writer = cv2.VideoWriter(str(tmp), cv2.VideoWriter_fourcc(*"mp4v"), fps, (w, h))
@@ -77,37 +112,31 @@ def write_ring_clip_mp4(
 
 def encode_ring_clip_mp4_bytes(
     ring_frames: List[Tuple[float, bytes]],
-    default_fps: float = 8.0,
-    max_dim: int = 640,
-    max_bytes: int = 12 * 1024 * 1024,
+    default_fps: float = 4.0,
+    max_dim: int = 0,
+    max_bytes: int = 18 * 1024 * 1024,
 ) -> Optional[bytes]:
-    """Encode ring-buffer JPEG frames into in-memory MP4 bytes for native video VLM APIs."""
+    """Encode ring-buffer JPEG frames into uniform-FPS uncropped MP4 bytes."""
     if not ring_frames or len(ring_frames) < 2:
         return None
 
+    fps = max(1.0, min(30.0, float(default_fps or 4.0)))
+    uniform_frames = resample_ring_frames_uniform(ring_frames, target_fps=fps)
+    if len(uniform_frames) < 2:
+        return None
+
     decoded: List[np.ndarray] = []
-    valid_ts: List[float] = []
-    for ts, jpg in ring_frames:
-        if not jpg:
-            continue
+    for _, jpg in uniform_frames:
         frame = cv2.imdecode(np.frombuffer(jpg, dtype=np.uint8), cv2.IMREAD_COLOR)
         if frame is not None and frame.size > 0:
             decoded.append(frame)
-            valid_ts.append(float(ts))
 
     if len(decoded) < 2:
         return None
 
-    fps = max(1.0, min(30.0, float(default_fps)))
-    if len(valid_ts) >= 2:
-        dt = max(0.1, float(valid_ts[-1] - valid_ts[0]))
-        est = (len(valid_ts) - 1) / dt
-        if 1.0 <= est <= 30.0:
-            fps = est
-
     def _encode_at(dim_cap: int) -> Optional[bytes]:
         src_h, src_w = decoded[0].shape[:2]
-        scale = min(1.0, float(dim_cap) / float(max(1, src_w, src_h)))
+        scale = min(1.0, float(dim_cap) / float(max(1, src_w, src_h))) if dim_cap > 0 else 1.0
         out_w = max(16, int(round(src_w * scale)) & ~1)
         out_h = max(16, int(round(src_h * scale)) & ~1)
 
@@ -134,23 +163,39 @@ def encode_ring_clip_mp4_bytes(
                 except OSError:
                     pass
 
-    data = _encode_at(max(240, int(max_dim)))
+    cap_px = 0 if int(max_dim or 0) <= 0 else max(240, int(max_dim))
+    data = _encode_at(cap_px)
     if data and len(data) <= max_bytes:
         return data
-    if max_dim > 480:
-        data_small = _encode_at(480)
-        if data_small and len(data_small) <= max_bytes:
-            return data_small
+    for fallback_dim in (1280, 768, 480):
+        if cap_px == 0 or cap_px > fallback_dim:
+            data_small = _encode_at(fallback_dim)
+            if data_small and len(data_small) <= max_bytes:
+                return data_small
     return None
 
 
 class RetentionManager:
-    """Periodic cleanup enforcing retention_days and max_evidence_gb limits."""
+    """Periodic cleanup enforcing retention_days, max_evidence_gb, and log retention limits."""
 
-    def __init__(self, evidence_dir: str | Path, retention_days: int = 30, max_evidence_gb: float = 20.0):
+    _ACTIVE_LOG_FILES = {"ai_engine.log", "desktop_app.log", "vlm_calls.jsonl"}
+
+    def __init__(
+        self,
+        evidence_dir: str | Path,
+        retention_days: int = 30,
+        max_evidence_gb: float = 20.0,
+        *,
+        logs_dir: Optional[str | Path] = None,
+        log_retention_days: int = 7,
+        max_logs_mb: float = 100.0,
+    ):
         self.evidence_dir = Path(evidence_dir)
         self.retention_days = max(1, int(retention_days))
         self.max_evidence_gb = max(0.01, float(max_evidence_gb))
+        self.logs_dir = Path(logs_dir) if logs_dir is not None else None
+        self.log_retention_days = max(1, min(self.retention_days, int(log_retention_days)))
+        self.max_logs_mb = max(5.0, float(max_logs_mb))
         self._lock = threading.Lock()
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -159,6 +204,7 @@ class RetentionManager:
         with self._lock:
             self.retention_days = max(1, int(retention_days))
             self.max_evidence_gb = max(0.01, float(max_evidence_gb))
+            self.log_retention_days = max(1, min(self.retention_days, self.log_retention_days))
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -178,31 +224,99 @@ class RetentionManager:
             self._stop_evt.wait(3600.0)
 
     def prune_now(self, *, now_epoch: Optional[float] = None) -> int:
-        if not self.evidence_dir.is_dir():
-            return 0
+        removed = 0
+        now_ts = now_epoch if now_epoch is not None else time.time()
         with self._lock:
-            cutoff = (now_epoch if now_epoch is not None else time.time()) - (self.retention_days * 86400.0)
-            max_bytes = int(self.max_evidence_gb * (1024 ** 3))
+            if self.evidence_dir.is_dir():
+                cutoff = now_ts - (self.retention_days * 86400.0)
+                max_bytes = int(self.max_evidence_gb * (1024 ** 3))
 
-            files: List[Tuple[float, int, Path]] = []
-            for p in self.evidence_dir.rglob("*"):
-                if p.is_file() and ".tmp" not in p.name:
+                files: List[Tuple[float, int, Path]] = []
+                for p in self.evidence_dir.rglob("*"):
+                    if p.is_file() and ".tmp" not in p.name:
+                        st = p.stat()
+                        files.append((st.st_mtime, st.st_size, p))
+
+                files.sort(key=lambda item: item[0])  # oldest first
+                total_bytes = sum(sz for _, sz, _ in files)
+
+                for mtime, sz, path in files:
+                    if mtime < cutoff or total_bytes > max_bytes:
+                        try:
+                            path.unlink()
+                            total_bytes -= sz
+                            removed += 1
+                        except OSError:
+                            pass
+
+            removed += self._prune_logs_unlocked(now_ts)
+            return removed
+
+    def prune_logs_now(self, *, now_epoch: Optional[float] = None) -> int:
+        now_ts = now_epoch if now_epoch is not None else time.time()
+        with self._lock:
+            return self._prune_logs_unlocked(now_ts)
+
+    def _prune_logs_unlocked(self, now_ts: float) -> int:
+        if self.logs_dir is None or not self.logs_dir.is_dir():
+            return 0
+        log_cutoff = now_ts - (self.log_retention_days * 86400.0)
+        max_log_bytes = int(self.max_logs_mb * 1024 * 1024)
+        removed = 0
+
+        files: List[Tuple[float, int, Path]] = []
+        for p in self.logs_dir.rglob("*"):
+            if p.is_file() and ".tmp" not in p.name:
+                try:
                     st = p.stat()
                     files.append((st.st_mtime, st.st_size, p))
+                except OSError:
+                    pass
 
-            files.sort(key=lambda item: item[0])  # oldest first
-            removed = 0
-            total_bytes = sum(sz for _, sz, _ in files)
+        files.sort(key=lambda item: item[0])  # oldest first
+        total_bytes = sum(sz for _, sz, _ in files)
 
-            for mtime, sz, path in files:
-                if mtime < cutoff or total_bytes > max_bytes:
-                    try:
-                        path.unlink()
-                        total_bytes -= sz
-                        removed += 1
-                    except OSError:
-                        pass
-            return removed
+        for mtime, sz, path in files:
+            if path.name in self._ACTIVE_LOG_FILES:
+                continue
+            if mtime < log_cutoff or total_bytes > max_log_bytes:
+                try:
+                    path.unlink()
+                    total_bytes -= sz
+                    removed += 1
+                except OSError:
+                    pass
+
+        # Cap oversized active vlm_calls.jsonl (>20 MB) to latest 10 MB of lines
+        jsonl_path = self.logs_dir / "vlm_calls.jsonl"
+        if jsonl_path.is_file():
+            try:
+                sz = jsonl_path.stat().st_size
+                if sz > 20 * 1024 * 1024:
+                    with open(jsonl_path, "rb") as f:
+                        f.seek(max(0, sz - 10 * 1024 * 1024))
+                        tail = f.read()
+                    nl = tail.find(b"\n")
+                    if nl >= 0:
+                        tail = tail[nl + 1:]
+                    tmp = jsonl_path.with_suffix(".jsonl.tmp")
+                    tmp.write_bytes(tail)
+                    tmp.replace(jsonl_path)
+            except OSError:
+                pass
+
+        # Best-effort truncate oversized active .log files if still over max_log_bytes
+        for name in ("ai_engine.log", "desktop_app.log"):
+            lp = self.logs_dir / name
+            if lp.is_file():
+                try:
+                    if lp.stat().st_size > max_log_bytes:
+                        with open(lp, "r+b") as f:
+                            f.truncate(0)
+                except OSError:
+                    pass
+
+        return removed
 
 logger = logging.getLogger("apex_vision.sdk.media")
 
@@ -324,11 +438,62 @@ class VlmAuditLogger:
             "decision": decision,
         }
 
+    def log_decision(
+        self,
+        *,
+        candidate: Dict[str, Any],
+        provider: str,
+        model_name: str,
+        resolution: str,
+        escalated: bool,
+        reason: str,
+        answers: Optional[Dict[str, Any]] = None,
+        noul_prob: Optional[float] = None,
+        score_val: Optional[float] = None,
+        latency_sec: Optional[float] = None,
+        error_msg: str = "",
+    ) -> None:
+        rec = self._base_record(
+            event="DECISION_GATE",
+            candidate=candidate,
+            provider=provider,
+            model_name=model_name,
+            decision="ESCALATE" if escalated else ("ERROR_DROP" if error_msg else "REJECT"),
+            latency_sec=latency_sec,
+        )
+        rec.update(
+            {
+                "resolution": str(resolution or "low"),
+                "escalated": bool(escalated),
+                "reason": str(reason or ""),
+                "noul_prob": round(float(noul_prob), 4) if noul_prob is not None else None,
+                "score_val": round(float(score_val), 4) if score_val is not None else None,
+                "answers": dict(answers or {}),
+                "error": str(error_msg or ""),
+            }
+        )
+        self._append(rec)
+
+    def _rotate_if_needed(self, max_bytes: int = 5 * 1024 * 1024, backups: int = 3) -> None:
+        try:
+            if not self.jsonl_path.exists() or self.jsonl_path.stat().st_size < max_bytes:
+                return
+            for i in range(backups, 0, -1):
+                src = self.jsonl_path.with_name(f"{self.jsonl_path.name}.{i}")
+                if i == backups and src.exists():
+                    src.unlink(missing_ok=True)
+                elif src.exists():
+                    src.replace(self.jsonl_path.with_name(f"{self.jsonl_path.name}.{i + 1}"))
+            self.jsonl_path.replace(self.jsonl_path.with_name(f"{self.jsonl_path.name}.1"))
+        except Exception:
+            pass
+
     def _append(self, rec: Dict[str, Any]) -> None:
         line = json.dumps(rec, ensure_ascii=False)
         with self._lock:
             try:
                 self.logs_dir.mkdir(parents=True, exist_ok=True)
+                self._rotate_if_needed()
                 with self.jsonl_path.open("a", encoding="utf-8") as fh:
                     fh.write(line + "\n")
             except Exception:

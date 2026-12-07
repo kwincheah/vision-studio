@@ -281,7 +281,7 @@ def _build_global_ref_sheet(now_ts, query_hist=None, max_tiles=6, tile_px=240):
     banner_h, label_h = 28, 22
     canvas = np.full((banner_h + rows * tile_px, cols * tile_px, 3), (20, 24, 32), dtype=np.uint8)
     cv2.rectangle(canvas, (0, 0), (cols * tile_px, banner_h), (29, 36, 48), -1)
-    cv2.putText(canvas, f"RECENT STORE PICKUPS (LAST {int(PICKUP_POOL_TTL)}s) - REF SHEET", (10, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (240, 244, 248), 1, cv2.LINE_AA)
+    cv2.putText(canvas, f"EARLIER AISLE APPEARANCES (LAST {int(PICKUP_POOL_TTL)}s) - UNVERIFIED", (10, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (240, 244, 248), 1, cv2.LINE_AA)
     meta = []
     for idx, (_, e, sim) in enumerate(sel):
         r, c = idx // cols, idx % cols
@@ -295,10 +295,9 @@ def _build_global_ref_sheet(now_ts, query_hist=None, max_tiles=6, tile_px=240):
             rsz = cv2.resize(im, (nw, nh))
             px, py = x0 + 2 + (iw_max - nw) // 2, y0 + label_h + 2 + (ih_max - nh) // 2
             canvas[py:py + nh, px:px + nw] = rsz
-        is_open = e.get("resolution") == "carried_openly"
-        cv2.rectangle(canvas, (x0, y0), (x0 + tile_px - 1, y0 + label_h), (22, 85, 58) if is_open else (34, 42, 56), -1)
+        cv2.rectangle(canvas, (x0, y0), (x0 + tile_px - 1, y0 + label_h), (34, 42, 56), -1)
         age_s = max(0, int(round(now_ts - float(e["ts"]))))
-        lbl = f"#{idx + 1} {e.get('camera_id', 'cam')} | {age_s}s ago | {str(e.get('shelf_zone', 'shelf'))[:12]}{' OPEN' if is_open else ''}"
+        lbl = f"#{idx + 1} {e.get('camera_id', 'cam')} | {age_s}s ago | {str(e.get('shelf_zone', 'shelf'))[:12]}"
         cv2.putText(canvas, lbl[:40], (x0 + 6, y0 + 15), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (245, 248, 252), 1, cv2.LINE_AA)
         cv2.rectangle(canvas, (x0, y0), (x0 + tile_px - 1, y0 + tile_px - 1), (56, 68, 88), 1)
         meta.append({"tile": idx + 1, "camera_id": e.get("camera_id", "cam"), "track_id": int(e.get("track_id", 0)), "age_sec": round(max(0.0, now_ts - float(e["ts"])), 2), "shelf_zone": e.get("shelf_zone", "shelf"), "color_sim": round(sim, 3)})
@@ -1106,9 +1105,9 @@ You are a skeptical retail loss-prevention auditor reviewing chronological CCTV 
    - Store staff restocking/facing -&gt; behavior_category="staff_stocking".
    - Phone/wallet/keys -&gt; likely_personal_object=true, behavior_category="regular_browsing", low confidence (&lt; 0.35).
    - Store basket/cart or returned to shelf -&gt; behavior_category="regular_browsing", low confidence (&lt; 0.25).
-4. Cross-Camera Pickup Reference Sheet (When Attached as Image #1):
-   - If Image #1 is labeled "RECENT STORE PICKUPS", compare clothing, bags, and carried items across Image #1 tiles vs. the action frames.
-   - If trigger_mode="shelf_free_tuck" and NO matching pickup tile/item shows store merchandise (or object is personal/unclear), classify "regular_browsing".
+4. Cross-Camera Earlier Aisle Appearances (When Attached as Image #1):
+   - If Image #1 is labeled "EARLIER AISLE APPEARANCES", these tiles are UNVERIFIED earlier appearances on other cameras — compare clothing, bags, and carried items across Image #1 tiles vs. the action frames without assuming unpaid merchandise unless visibly confirmed.
+   - If no reference sheet is attached, evaluate the attached frames strictly on their own observable evidence.
 
 ### Output Specification
 Respond ONLY with strict JSON:
@@ -1125,11 +1124,6 @@ Respond ONLY with strict JSON:
 
 if trig and isinstance(cand, dict) and cand:
     zone_names = ", ".join(k for k, v in rois.items() if isinstance(v, list) and len(v) == 4 and v[2] &gt; 0) or ", ".join(cand.get("zone_names") or []) or "full_frame"
-    ds = cand.get("shelf_delta_status", "none")
-    dsc = float(cand.get("shelf_delta_score", 0.0) or 0.0)
-    tmode = str(cand.get("trigger_mode") or "shelf_reach_and_delta")
-    vessels = ", ".join(cand.get("context_vessels") or cand.get("nearby_bags") or []) or "none"
-    dwell = float(cand.get("dwell_sec", 0.0) or 0.0)
     has_ref = bool(cand.get("has_reference_sheet"))
     ref_pickups = cand.get("reference_pickups") or []
     ref_line = ""
@@ -1137,14 +1131,10 @@ if trig and isinstance(cand, dict) and cand:
     if has_ref:
         tile_desc = ", ".join(f"#{int(p.get('tile', i + 1))} {p.get('camera_id', 'cam')}({float(p.get('age_sec', 0.0)):.0f}s,{p.get('shelf_zone', 'shelf')})" for i, p in enumerate(ref_pickups[:6]))
         ref_line = f"- Reference Sheet Tiles: {tile_desc}\n"
-        frame_note = f"Image #1 is the cross-camera RECENT STORE PICKUPS reference sheet ({len(ref_pickups)} tile(s)); subsequent frames show chronological progression."
+        frame_note = f"Image #1 is the cross-camera EARLIER AISLE APPEARANCES reference sheet (unverified, {len(ref_pickups)} tile(s)); subsequent frames show chronological progression."
     outputs["Text"] = (
-        f"### Objective Scene Context\n"
+        f"### Scene Layout\n"
         f"- Active Monitored ROIs: {zone_names}\n"
-        f"- Trigger Path: {tmode}\n"
-        f"- Subject Dwell in Aisle: {dwell:.1f}s\n"
-        f"- Localized Shelf Delta: {ds} (score={dsc:.2f})\n"
-        f"- Nearby Detected Objects: {vessels}\n"
         f"{ref_line}"
         f"{frame_note} Evaluate objectively and return ONLY the JSON object."
     )

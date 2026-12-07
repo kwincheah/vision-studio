@@ -26,9 +26,9 @@ Rectangle {
     // its final pixel - that is why "Create & Publish" rendered clipped in the Plugin
     // Manager while shorter tab labels looked fine.
     implicitWidth: label.implicitWidth + 2 * Theme.spLoose + 2 + 4
-    color: selected ? Theme.panelAlt : mouse.containsMouse ? Theme.panelHeader : "#dfe3e6"
+    color: selected ? Theme.surface2 : mouse.containsMouse ? Theme.surface3 : Theme.surface1
     border.width: activeFocus ? 2 : 1
-    border.color: activeFocus ? Theme.primary : "#c0c4c8"
+    border.color: activeFocus ? Theme.primary : Theme.hairline
 
     Rectangle {          // amber underline on the selected tab
         visible: root.selected

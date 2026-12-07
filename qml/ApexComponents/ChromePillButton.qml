@@ -14,9 +14,14 @@ Rectangle {
     implicitHeight: 28
     implicitWidth: row.implicitWidth + 2 * Theme.spLoose
     radius: Theme.radiusPanel
-    color: checked ? Theme.accent : (mouse.containsMouse ? Theme.railHover : "transparent")
+    //: Solid like every other button: fill == border, white label and glyph.  A neutral
+    //: block when idle (it sits beside the coloured run/stop actions) and the accent when
+    //: its panel is open.
+    readonly property color fill: checked ? (mouse.containsMouse ? Theme.primaryHover : Theme.accent)
+                                          : (mouse.containsMouse ? Theme.buttonHover : Theme.buttonBg)
+    color: fill
     border.width: activeFocus ? 2 : 1
-    border.color: activeFocus ? Theme.focusOnChrome : Theme.accent
+    border.color: activeFocus ? Theme.inkOnAccent : fill
     activeFocusOnTab: true
     Keys.onPressed: function (e) { var act = e.key === Qt.Key_Space || e.key === Qt.Key_Return; if (act) clicked(); e.accepted = act }
 
@@ -24,12 +29,12 @@ Rectangle {
         id: row
         anchors.centerIn: parent
         spacing: Theme.spSnug
-        Icon { name: root.icon; tone: root.checked ? "dark" : "light"; size: 16; anchors.verticalCenter: parent.verticalCenter }
+        Icon { name: root.icon; tone: "white"; size: 16; anchors.verticalCenter: parent.verticalCenter }
         Text {
             text: root.text
             anchors.verticalCenter: parent.verticalCenter
             font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; font.weight: Font.DemiBold
-            color: root.checked ? Theme.textPrimary : Theme.textOnChrome
+            color: Theme.inkOnAccent
         }
     }
     MouseArea { id: mouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.clicked() }

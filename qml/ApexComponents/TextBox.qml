@@ -11,11 +11,12 @@ Rectangle {
     signal accepted()
     signal edited()                             // the user typed (not a programmatic change)
     signal editingFinished()                    // Enter pressed or focus left the field
+    function focusInput() { input.forceActiveFocus() }
 
     implicitHeight: Theme.heightButton
     implicitWidth: 200
     radius: Theme.radiusPanel
-    color: readOnly ? "#f3f5f6" : Theme.fieldBg
+    color: readOnly ? Theme.surface1 : Theme.fieldBg
     border.width: 1
     border.color: input.activeFocus ? Theme.primary : hover.containsMouse ? Theme.fieldBorderHover : Theme.fieldBorder
 

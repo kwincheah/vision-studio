@@ -83,9 +83,13 @@ FILLED = [
     ("#ffffff", "stopRedHover", "AppButton kind=stop hovered", 12),
     ("#ffffff", "primary", "AppButton kind=primary", 12),
     ("#ffffff", "primaryHover", "AppButton kind=primary hovered", 12),
-    ("#ffffff", "okBorder", "StatusBadge kind=ok (PASS)", 11),
-    ("#ffffff", "errorBorder", "StatusBadge kind=error (FAIL)", 11),
-    ("#ffffff", "warnText", "StatusBadge kind=warn", 11),
+    # Badges are solid blocks (fill = border), so the label sits on the fill itself.
+    ("#ffffff", "runGreen", "StatusBadge kind=ok (PASS) / AppButton kind=run", 11),
+    ("#ffffff", "stopRed", "StatusBadge kind=error (FAIL) / AppButton kind=stop", 11),
+    ("#ffffff", "warnSolid", "StatusBadge kind=warn", 11),
+    ("#ffffff", "dangerBg", "AppButton kind=danger", 12),
+    ("#ffffff", "buttonBg", "AppButton kind=secondary", 12),
+    ("#ffffff", "buttonHover", "AppButton secondary hovered", 12),
 ]
 
 #: Deliberate low-contrast relationships, with the reason, mirroring the widget guard.

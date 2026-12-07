@@ -203,6 +203,26 @@ def _zone_to_rect(z: Any, w_img: int, h_img: int):
     return None, "shelf", ""
 
 
+def _zone_to_poly(z: Any, w_img: int, h_img: int) -> Optional[np.ndarray]:
+    if hasattr(z, "to_pixel_polygon"):
+        return z.to_pixel_polygon(w_img, h_img)
+    pts_raw = z.get("points_norm") if isinstance(z, dict) else getattr(z, "points_norm", None)
+    if isinstance(pts_raw, (list, tuple)) and len(pts_raw) >= 3 and w_img > 0 and h_img > 0:
+        pts = np.array(
+            [
+                [
+                    max(0, min(w_img - 1, int(round(float(p[0]) * w_img)))),
+                    max(0, min(h_img - 1, int(round(float(p[1]) * h_img)))),
+                ]
+                for p in pts_raw
+                if isinstance(p, (list, tuple)) and len(p) >= 2
+            ],
+            dtype=np.int32,
+        )
+        return pts if len(pts) >= 3 else None
+    return None
+
+
 def _open_rtsp_capture(url: str, decode_backend: str = "auto") -> Tuple[Any, str]:
     """Open live RTSP capture, probing PyAV HW decoders (NVDEC/QSV) before falling back to OpenCV CPU."""
     backend = str(decode_backend or "auto").strip().lower()
@@ -231,8 +251,8 @@ class _PyAvCapture:
 
         self._container = av.open(
             url,
-            options={"rtsp_transport": "tcp", "stimeout": "5000000", "fflags": "nobuffer", "flags": "low_delay"},
-            timeout=5.0,
+            options={"rtsp_transport": "tcp", "stimeout": "3000000", "fflags": "nobuffer", "flags": "low_delay"},
+            timeout=3.0,
         )
         v_stream = next((s for s in self._container.streams if s.type == "video"), None)
         if v_stream is None:
@@ -248,7 +268,8 @@ class _PyAvCapture:
             has_cuda = False
 
         candidates: List[str] = []
-        if try_hwaccel and base_codec in ("h264", "hevc"):
+        hwdec_enabled = os.environ.get("APEX_HWDEC_ENABLE", "0") == "1"
+        if hwdec_enabled and try_hwaccel and base_codec in ("h264", "hevc"):
             if has_cuda and f"{base_codec}_cuvid" in av.codecs_available:
                 candidates.append(f"{base_codec}_cuvid")
             if f"{base_codec}_qsv" in av.codecs_available:
@@ -262,8 +283,8 @@ class _PyAvCapture:
                 try:
                     test_cont = av.open(
                         url,
-                        options={"rtsp_transport": "tcp", "stimeout": "5000000", "vcodec": cname},
-                        timeout=5.0,
+                        options={"rtsp_transport": "tcp", "stimeout": "3000000", "vcodec": cname},
+                        timeout=3.0,
                     )
                     ts = next((s for s in test_cont.streams if s.type == "video"), None)
                     if ts is not None:
@@ -283,7 +304,7 @@ class _PyAvCapture:
                         except Exception:
                             pass
 
-        v_stream.thread_type = "AUTO"
+        v_stream.thread_type = "SLICE"
         self._stream = v_stream
         self._frame_iter = self._container.decode(self._stream)
         self._grabbed_frame: Any = None
@@ -360,7 +381,8 @@ class CameraStreamWorker:
         resolved_sub = str(sub_stream_url if sub_stream_url is not None else getattr(camera_cfg, "sub_stream_url", "") or "")
         self._sub_stream_url = _clean_url(resolved_sub)
 
-        maxlen = max(16, int(round(max(2.0, float(ring_buffer_sec)) * self._ring_fps)))
+        self._ring_buffer_sec = max(2.0, float(ring_buffer_sec))
+        maxlen = max(32, int(round(self._ring_buffer_sec * max(8.0, self._ring_fps))) + 32)
         self._ring: Deque[Tuple[float, bytes]] = deque(maxlen=maxlen)
         self._last_ring_ts = -1e9
 
@@ -615,17 +637,29 @@ class CameraStreamWorker:
                         pill_bg = (18, 95, 135)
                         txt_col = (255, 255, 255)
                         tag = f"AISLE · {z_name}"
+                    poly = _zone_to_poly(z, w, h)
                     roi_sub = frame[y1:y2, x1:x2]
-                    if roi_sub.size > 0:
-                        tint = np.empty_like(roi_sub)
-                        tint[:] = color
-                        cv2.addWeighted(tint, 0.12, roi_sub, 0.88, 0.0, dst=roi_sub)
-                    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+                    if poly is not None and len(poly) >= 3:
+                        if roi_sub.size > 0:
+                            local_poly = poly - np.array([[x1, y1]], dtype=np.int32)
+                            overlay_sub = roi_sub.copy()
+                            cv2.fillPoly(overlay_sub, [local_poly], color)
+                            cv2.addWeighted(overlay_sub, 0.12, roi_sub, 0.88, 0.0, dst=roi_sub)
+                        cv2.polylines(frame, [poly], True, color, 2, cv2.LINE_AA)
+                        top_idx = int(np.argmin(poly[:, 1]))
+                        pill_x, pill_y = int(poly[top_idx, 0]), int(poly[top_idx, 1])
+                    else:
+                        if roi_sub.size > 0:
+                            tint = np.empty_like(roi_sub)
+                            tint[:] = color
+                            cv2.addWeighted(tint, 0.12, roi_sub, 0.88, 0.0, dst=roi_sub)
+                        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+                        pill_x, pill_y = x1, y1
                     _draw_label_pill(
                         frame,
                         tag,
-                        x1,
-                        y1,
+                        pill_x,
+                        pill_y,
                         pill_bg,
                         txt_col,
                         font_px=max(10, font_px - 1),
@@ -1006,6 +1040,8 @@ class CameraStreamWorker:
                         if ok_j:
                             with self._lock:
                                 self._ring.append((ts, buf.tobytes()))
+                                while len(self._ring) > 2 and (ts - float(self._ring[0][0])) > self._ring_buffer_sec:
+                                    self._ring.popleft()
                             self._last_ring_ts = wall_now
 
                     if is_file and frame_period > 0.0:

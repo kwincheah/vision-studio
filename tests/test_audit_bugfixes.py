@@ -89,6 +89,8 @@ def test_stream_driver_unreachable_opens_once_with_fast_timeout(monkeypatch):
 # 2. Theft-recognition plugin multi-channel & dtype fuzz resilience
 # ---------------------------------------------------------------------------
 def test_theft_recognition_plugin_handles_5ch_and_float32_frames():
+    if not os.path.isdir(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugins", "theft_recognition_plugin")):
+        pytest.skip("External theft_recognition_plugin not installed")
     from apex_vision.sdk.manager import PluginManager
 
     PluginManager.get_instance().discover_and_load_all()

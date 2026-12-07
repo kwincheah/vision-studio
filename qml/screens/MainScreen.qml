@@ -159,7 +159,7 @@ Rectangle {
     // The selected module's Display Setup (its overlay switches and colour).
     readonly property var displaySetup: backend && backend.selectedDisplay
                                         ? backend.selectedDisplay
-                                        : ({ roi: true, labels: true, boxes: true, colour: "#e4b030" })
+                                        : ({ roi: true, labels: true, boxes: true, colour: Theme.overlayInk })
     // Share of the right column's height given to the image block; the result block below
     // it takes the rest.  0.6 keeps the viewer dominant, as VisionMaster's does.
     readonly property real imageBlockShare: 0.6
@@ -881,7 +881,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                         // elision takes over, which is the correct fallback.
                         width: Math.max(190, Math.min(320, tabLabel.implicitWidth + 44))
                         height: 28
-                        color: modelData.active ? "#8a5a0e" : (tabHover.containsMouse ? Theme.railHover : "transparent")      // dark amber: white text stays readable
+                        color: modelData.active ? Theme.surface3 : (tabHover.containsMouse ? Theme.railHover : "transparent")      // dark amber: white text stays readable
                         border.width: 1; border.color: modelData.active ? Theme.accent : Theme.chromeOutline
                         MouseArea { id: tabHover; anchors.fill: parent; hoverEnabled: true
                                     onClicked: if (root.backend) root.backend.selectFlow(modelData.name) }
@@ -895,7 +895,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                                   + (modelData.verdict !== "" ? "  " + modelData.verdict + "  " + modelData.ms + "ms" : "")
                             font.family: Theme.fontFamily; font.pixelSize: Theme.fontCaption
                             font.bold: modelData.active
-                            color: "#ffffff"
+                            color: Theme.textPrimary
                         }
                         Icon {
                             id: closeIcon
@@ -957,11 +957,30 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                         delegate: Rectangle {
                             width: rail.width; height: 40
                             color: rail.current === index ? Theme.panelAlt : (railMouse.containsMouse ? Theme.railHover : "transparent")
+                            Rectangle { visible: !!modelData.isPluginCategory; anchors.top: parent.top; x: 6; width: parent.width - 12; height: 1; color: Theme.hairline }
                             Rectangle { visible: rail.current === index; width: 3; height: parent.height; color: Theme.accent }
                             Icon { anchors.centerIn: parent; name: modelData.icon; tone: rail.current === index ? "dark" : "light"; size: 20 }
+                            Rectangle {
+                                visible: !!modelData.isPluginCategory && (modelData.pluginCount || 0) > 0
+                                anchors.right: parent.right; anchors.rightMargin: 4
+                                anchors.bottom: parent.bottom; anchors.bottomMargin: 4
+                                width: Math.max(14, badgeTxt.implicitWidth + 6); height: 13; radius: 6
+                                color: Theme.accent
+                                Text {
+                                    id: badgeTxt
+                                    anchors.centerIn: parent
+                                    text: String(modelData.pluginCount || 0)
+                                    font.family: Theme.fontFamily; font.pixelSize: 9; font.weight: Font.Bold; color: Theme.textPrimary
+                                }
+                            }
                             MouseArea {
                                 id: railMouse; anchors.fill: parent; hoverEnabled: true
                                 onClicked: root.railCategory = (root.railCategory === index ? -1 : index)
+                                ToolTip.visible: railMouse.containsMouse
+                                ToolTip.delay: 350
+                                ToolTip.text: modelData.isPluginCategory
+                                              ? ("Plugins (" + (modelData.pluginCount || 0) + " packages \u00b7 " + modelData.tools.length + " tools)")
+                                              : modelData.name
                             }
                         }
                     }
@@ -970,8 +989,15 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
             MouseArea {
                 id: railSearchBtn
                 width: parent.width; height: 40; anchors.bottom: parent.bottom
-                onClicked: root.railCategory = (root.railCategory < 0 ? 0 : -1)
+                hoverEnabled: true
+                onClicked: {
+                    if (root.railCategory < 0) root.railCategory = 0
+                    toolFlyout.focusSearch()
+                }
                 Icon { name: "search"; tone: "light"; size: 20; anchors.centerIn: parent }
+                ToolTip.visible: containsMouse
+                ToolTip.delay: 350
+                ToolTip.text: "Search all modules & plugins (Ctrl+K)"
             }
         }
 
@@ -1147,6 +1173,9 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                             onDChanged: if (!dragging) { x = d.x; y = d.y }          // a drag breaks the x/y bindings; keep following the model otherwise
                             title: d.title
                             toolName: d.tool || ""
+                            isPlugin: !!d.isPlugin
+                            pluginName: d.pluginName || ""
+                            pluginColor: d.pluginColor || ""
                             status: d.status
                             ms: d.ms
                             inputs: d.inputs
@@ -1216,7 +1245,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                         z: 60
                         x: root.panX + modelData.x * root.zoom - 10; y: root.panY + modelData.y * root.zoom - 10      // canvas coordinates
                         width: 20; height: 20; radius: 10
-                        color: modelData.state === "hot" ? "#3322c55e" : (modelData.state === "bad" ? "#33dc2626" : "transparent")
+                        color: modelData.state === "hot" ? Theme.okWash : (modelData.state === "bad" ? Theme.errorWash : "transparent")
                         border.width: modelData.state === "cand" ? 1 : 2
                         border.color: modelData.state === "hot" ? Theme.portHot : (modelData.state === "bad" ? Theme.errorBorder : Theme.portColor(root.portDtype(root.wireDrag.from, root.wireDrag.index, !root.wireDrag.reverse), "value"))
                         opacity: modelData.state === "cand" ? 0.6 : 1
@@ -1347,7 +1376,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                     }
                     Text { text: "Output Parameter Formatting"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontLabel; font.weight: Font.DemiBold; color: Theme.textPrimary }
                     Rectangle {
-                        width: 640; height: 150; radius: Theme.radiusPanel; color: "#f3f5f6"; border.width: 1; border.color: Theme.fieldBorder; clip: true
+                        width: 640; height: 150; radius: Theme.radiusPanel; color: Theme.surface1; border.width: 1; border.color: Theme.fieldBorder; clip: true
                         Text { x: 10; y: 8; width: parent.width - 20; wrapMode: Text.WrapAnywhere
                             text: root.formatted !== "" ? root.formatted : "Run the flow to preview the formatted output string."
                             font.family: Theme.monoFamily; font.pixelSize: Theme.fontCaption; color: Theme.textPrimary }
@@ -1403,6 +1432,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                             }
                             Text { x: 10; y: 74
                                    text: modelData.ms !== undefined ? modelData.ms + "ms" : "-"
+                                   font.features: Theme.tabularNums
                                    font.family: Theme.monoFamily;
                                    font.pixelSize: Theme.fontCaption; color: Theme.textPrimary }
                             Text { anchors.right: parent.right; anchors.rightMargin: 10; y: 74
@@ -1458,7 +1488,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                     id: rpCols
                     anchors.top: rpHead.bottom
                     width: parent.width; height: 24
-                    color: "#e6eaec"
+                    color: Theme.surface3
                     clip: true
                     Text { x: 10;  width: 178; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter; text: "Module"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; color: Theme.textSecondary }
                     Text { x: 196; width: 60;  elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter; text: "Status"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; color: Theme.textSecondary }
@@ -1477,7 +1507,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                     delegate: Rectangle {
                         width: ListView.view.width; height: 36
                         clip: true
-                        color: root.selectedNode === modelData.id ? Theme.accentDim : (index % 2 ? "#f1f4f5" : Theme.panelAlt)
+                        color: root.selectedNode === modelData.id ? Theme.accentDim : (index % 2 ? Theme.panel : Theme.panelAlt)
                         MouseArea { anchors.fill: parent; onClicked: root.selectModule(modelData.id) }
                         Text { x: 10; width: 178; clip: true; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
                                text: modelData.name; font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; font.weight: Font.DemiBold; color: Theme.textPrimary }
@@ -1644,15 +1674,15 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                 Rectangle {          // rubber band while drawing rect
                     id: band
                     visible: false
-                    color: "#2200a0ff"
+                    color: Theme.overlayWash
                     border.width: 2
-                    border.color: "#00a0ff"
+                    border.color: Theme.overlayInk
                 }
                 Rectangle {          // line segment preview while drawing a "line" parameter
                     id: lineBand
                     visible: false
                     height: 2
-                    color: "#00d4ff"
+                    color: Theme.overlayInkAlt
                     transformOrigin: Item.Left
                     property real x1: 0
                     property real y1: 0
@@ -1672,9 +1702,9 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                     width: Math.min(parent.width - 20, drawHintRow.implicitWidth + 20)
                     height: 30
                     radius: 4
-                    color: "#e61d2430"
+                    color: Theme.deepSurface
                     border.width: 1
-                    border.color: "#00a0ff"
+                    border.color: Theme.overlayInk
                     Row {
                         id: drawHintRow
                         anchors.centerIn: parent
@@ -1685,7 +1715,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontCaption
                             font.weight: Font.DemiBold
-                            color: "#ffffff"
+                            color: Theme.textPrimary
                         }
                         AppButton {
                             text: "Cancel"
@@ -1837,13 +1867,13 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                     anchors.right: parent.right; anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 8
-                    Rectangle { width: 24; height: 24; radius: 3; color: addMouse.containsMouse ? "#c8ccd0" : "transparent"; anchors.verticalCenter: parent.verticalCenter
+                    Rectangle { width: 24; height: 24; radius: 3; color: addMouse.containsMouse ? Theme.surface3 : "transparent"; anchors.verticalCenter: parent.verticalCenter
                         Icon { anchors.centerIn: parent; name: "plus"; size: 18 }
                         MouseArea { id: addMouse; anchors.fill: parent; hoverEnabled: true; onClicked: root.invoke("loadImage") } }
-                    Rectangle { width: 24; height: 24; radius: 3; color: folderMouse.containsMouse ? "#c8ccd0" : "transparent"; anchors.verticalCenter: parent.verticalCenter
+                    Rectangle { width: 24; height: 24; radius: 3; color: folderMouse.containsMouse ? Theme.surface3 : "transparent"; anchors.verticalCenter: parent.verticalCenter
                         Icon { anchors.centerIn: parent; name: "folder"; size: 18 }
                         MouseArea { id: folderMouse; anchors.fill: parent; hoverEnabled: true; onClicked: root.invoke("loadFolder") } }
-                    Rectangle { width: 24; height: 24; radius: 3; color: clearMouse.containsMouse ? "#c8ccd0" : "transparent"; anchors.verticalCenter: parent.verticalCenter
+                    Rectangle { width: 24; height: 24; radius: 3; color: clearMouse.containsMouse ? Theme.surface3 : "transparent"; anchors.verticalCenter: parent.verticalCenter
                         Icon { anchors.centerIn: parent; name: "close"; size: 16 }
                         MouseArea { id: clearMouse; anchors.fill: parent; hoverEnabled: true; onClicked: if (root.backend) root.backend.clearImages() } }
                     Text { text: "Loop"; anchors.verticalCenter: parent.verticalCenter; font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; color: Theme.textSecondary }
@@ -1956,7 +1986,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                     delegate: Rectangle {
                         width: ListView.view.width; height: 28
                         clip: true
-                        color: index % 2 ? "#f1f4f5" : Theme.panelAlt
+                        color: index % 2 ? Theme.panel : Theme.panelAlt
                         Text {
                             x: 10; width: 170
                             anchors.verticalCenter: parent.verticalCenter
@@ -1993,6 +2023,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                                 id: valTxt
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: String(modelData.value === undefined ? "" : modelData.value).replace(/[\r\n]+/g, " ")
+                                font.features: Theme.tabularNums
                                 wrapMode: Text.NoWrap
                                 maximumLineCount: 1
                                 font.pixelSize: Theme.fontBody; font.family: Theme.monoFamily; color: Theme.textPrimary
@@ -2051,7 +2082,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                     delegate: Rectangle {
                         width: ListView.view.width; height: 26
                         clip: true
-                        color: index % 2 ? "#f1f4f5" : Theme.panelAlt
+                        color: index % 2 ? Theme.panel : Theme.panelAlt
                         Text { x: 10; width: 32; clip: true; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter; text: modelData.n;    font.family: Theme.monoFamily; font.pixelSize: Theme.fontCaption; color: Theme.textSecondary }
                         Text { x: 44; width: 70; clip: true; elide: Text.ElideRight; anchors.verticalCenter: parent.verticalCenter; text: modelData.time; font.family: Theme.monoFamily; font.pixelSize: Theme.fontCaption; color: Theme.textPrimary }
                         Text { x: 118; width: 174; clip: true; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; text: modelData.source
@@ -2110,7 +2141,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
                         model: root.helpInfo.parameters || []
                         delegate: Rectangle {
                             width: helpColumn.width; height: 26
-                            color: index % 2 ? "#f1f4f5" : Theme.panelAlt
+                            color: index % 2 ? Theme.panel : Theme.panelAlt
                             Text { x: 6;   width: 188; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; text: modelData.name
                                    font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; color: Theme.textPrimary }
                             Text { x: 200; width: 124; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; text: modelData.value
@@ -2139,9 +2170,9 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
             anchors.right: parent.right; anchors.rightMargin: 14
             anchors.verticalCenter: parent.verticalCenter
             spacing: 26
-            Text { text: "Flow " + root.flowMs.toFixed(2) + "ms"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; color: Theme.textOnChrome }
+            Text { text: "Flow " + root.flowMs.toFixed(2) + "ms"; font.family: Theme.fontFamily; font.features: Theme.tabularNums; font.pixelSize: Theme.fontBody; color: Theme.textOnChrome }
             Text { text: "Tools " + root.toolCount; font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; color: Theme.textOnChrome }
-            Text { text: "Algorithm " + root.algoMs.toFixed(2) + "ms"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; color: Theme.textOnChrome }
+            Text { text: "Algorithm " + root.algoMs.toFixed(2) + "ms"; font.family: Theme.fontFamily; font.features: Theme.tabularNums; font.pixelSize: Theme.fontBody; color: Theme.textOnChrome }
             Text { text: "v" + (backend ? backend.version : ""); font.family: Theme.fontFamily; font.pixelSize: Theme.fontCaption; color: Theme.textOnChrome }
         }
     }
@@ -2162,10 +2193,12 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
     Shortcut { sequence: "Ctrl+2"; onActivated: root.invoke("viewOperation") }
     Shortcut { sequence: "Ctrl+3"; onActivated: root.invoke("viewMulti") }
     Shortcut { sequence: "Ctrl+0"; onActivated: root.fitView() }
+    Shortcut { sequence: "Ctrl+K"; onActivated: { if (root.railCategory < 0) root.railCategory = 0; toolFlyout.focusSearch() } }
     Shortcut { sequence: "F1"; onActivated: root.invoke("manual") }
 
     // ================================ OVERLAYS =========================================
     ToolFlyout {
+        id: toolFlyout
         visible: root.railCategory >= 0
         category: root.railCategory >= 0 && root.railCategory < root.categories.length ? root.categories[root.railCategory] : root.categories[0]
         categories: root.categories
@@ -2174,6 +2207,7 @@ Drag from a free input to link backwards to an output.   Esc cancels.   Click a 
         height: body.height
         z: 20
         onToolChosen: function (name) { if (root.backend) root.backend.addTool(name); else root.say("Added " + name); root.railCategory = -1 }
+        onManagePluginsRequested: { root.railCategory = -1; root.invoke("plugins") }
     }
 
     AiChatPanel {

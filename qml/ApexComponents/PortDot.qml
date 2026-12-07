@@ -11,7 +11,7 @@ Rectangle {
     width: 9
     height: 9
     radius: 2
-    color: hot ? border.color : "#ffffff"
+    color: hot ? border.color : Theme.card
     scale: hot ? 1.45 : 1
     opacity: dim ? 0.35 : 1
     Behavior on scale { NumberAnimation { duration: 90 } }

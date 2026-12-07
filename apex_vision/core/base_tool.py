@@ -66,6 +66,9 @@ class VisionToolBase:
     tool_name: str = "BaseTool"
     description: str = ""
     plugin_id: str = "builtin"
+    icon: str = ""
+    short_label: str = ""
+    tag: str = ""
     param_definitions: Dict[str, Any] = {}
 
     #: Default "Display Setup" of a module: show its ROI, its text labels and its result

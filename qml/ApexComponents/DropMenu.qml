@@ -48,7 +48,7 @@ Popup {
             delegate: Item {
                 width: root.width - 8
                 height: modelData.sep ? 9 : 26
-                Rectangle { visible: modelData.sep; anchors.centerIn: parent; width: parent.width - 12; height: 1; color: "#d0d4d8" }
+                Rectangle { visible: modelData.sep; anchors.centerIn: parent; width: parent.width - 12; height: 1; color: Theme.hairline }
                 Rectangle {
                     visible: !modelData.sep
                     anchors.fill: parent
@@ -60,7 +60,7 @@ Popup {
                         text: (modelData.checked ? "✓  " : "") + modelData.text
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontBody
-                        color: itemMouse.containsMouse ? "#ffffff" : Theme.textPrimary
+                        color: itemMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary
                     }
                     Text {
                         anchors.right: parent.right
@@ -69,7 +69,7 @@ Popup {
                         text: modelData.group ? (modelData.open ? "▾" : "▸") : (modelData.shortcut ? modelData.shortcut : "")
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontCaption
-                        color: itemMouse.containsMouse ? "#e8f2f8" : Theme.textMuted
+                        color: itemMouse.containsMouse ? Theme.textSecondary : Theme.textMuted
                     }
                     MouseArea {
                         id: itemMouse

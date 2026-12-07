@@ -9,6 +9,9 @@ Rectangle {
     id: root
     property string title: "01 ImageAcquisition"
     property string toolName: ""         // the toolbox entry this module is an instance of (shown in the footer)
+    property bool isPlugin: false
+    property string pluginName: ""
+    property string pluginColor: ""
     property string status: "PASS"       // PASS | FAIL | READY
     property real ms: 0.0
     property bool selected: false
@@ -40,12 +43,20 @@ Rectangle {
     radius: 6
     color: Theme.card
     border.width: selected ? 2 : 2
-    // Status border from the palette.  It was the literal "#2fa56a"/"#e0585c", a third and
-    // fourth shade of "success" and "failure" alongside Theme.okBorder/Theme.errorBorder
-    // and the StatusBadge's own fills, so the same PASS verdict drew in two greens on the
-    // same screen.  The tokens are the compliant pair (white text clears 4.5:1 on both).
+    // Status border from the palette.  It used to be a hard-coded green/red pair, a third
+    // and fourth shade of success and failure alongside Theme.okBorder and Theme.errorBorder,
+    // so the same PASS verdict drew in two greens on the same screen.
     border.color: selected ? Theme.accent
                           : status === "FAIL" ? Theme.errorBorder : Theme.okBorder
+
+    Rectangle {
+        visible: root.isPlugin
+        x: 2; y: 2
+        width: parent.width - 4
+        height: 3
+        radius: 2
+        color: root.pluginColor !== "" ? root.pluginColor : Theme.accent
+    }
 
     Text {
         x: 10; y: 5
@@ -57,7 +68,7 @@ Rectangle {
         elide: Text.ElideRight
         width: root.width - 20
     }
-    Rectangle { x: 6; y: 25; width: parent.width - 12; height: 1; color: "#e2e6e9" }
+    Rectangle { x: 6; y: 25; width: parent.width - 12; height: 1; color: Theme.hairline }
 
     Repeater {
         model: root.inputs
@@ -146,6 +157,7 @@ Rectangle {
         y: root.height - 18 - root.toolLine
         text: root.ms.toFixed(1) + " ms"
         font.family: Theme.monoFamily
+        font.features: Theme.tabularNums
         font.pixelSize: Theme.fontCaption
         color: Theme.textMuted
     }
@@ -195,6 +207,6 @@ Rectangle {
         onDoubleClicked: root.doubleClicked()
         ToolTip.visible: containsMouse && !dragging && root.toolName !== ""
         ToolTip.delay: 700
-        ToolTip.text: "Toolbox module: " + root.toolName
+        ToolTip.text: "Toolbox module: " + root.toolName + (root.isPlugin && root.pluginName !== "" ? "\nPlugin: " + root.pluginName : "")
     }
 }

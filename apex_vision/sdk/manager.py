@@ -120,6 +120,7 @@ class PluginManager:
     def discover_and_load_all(self, reload: bool = False) -> Dict[str, PluginRecord]:
         """Scans all configured plugin directories and loads valid plugins."""
         self._discovered = True
+        seen_ids: set = set()
         for pdir in self.plugin_dirs:
             if not os.path.exists(pdir):
                 try:
@@ -129,8 +130,21 @@ class PluginManager:
 
             for item in os.listdir(pdir):
                 item_path = os.path.join(pdir, item)
-                if os.path.isdir(item_path):
-                    self.load_plugin_from_directory(item_path, reload=reload)
+                if not os.path.isdir(item_path):
+                    continue
+                candidate_id = item
+                manifest_file = os.path.join(item_path, "plugin.json")
+                if os.path.exists(manifest_file):
+                    try:
+                        with open(manifest_file, "r", encoding="utf-8") as mf:
+                            candidate_id = json.load(mf).get("id", item)
+                    except Exception:
+                        pass
+                if candidate_id in seen_ids:
+                    continue
+                rec = self.load_plugin_from_directory(item_path, reload=reload)
+                if rec is not None:
+                    seen_ids.add(rec.metadata.plugin_id)
 
         return self._plugins
 
@@ -162,7 +176,9 @@ class PluginManager:
                     website=manifest_data.get("website", ""),
                     license=manifest_data.get("license", "Proprietary"),
                     dependencies=manifest_data.get("dependencies", []),
-                    tags=manifest_data.get("tags", [])
+                    tags=manifest_data.get("tags", []),
+                    icon=str(manifest_data.get("icon", "") or ""),
+                    color=str(manifest_data.get("color", "") or ""),
                 )
                 entrypoint = manifest_data.get("entrypoint", "__init__.py")
             except Exception as e:
@@ -207,6 +223,24 @@ class PluginManager:
                 self._plugins[meta.plugin_id] = record
                 return record
 
+            if meta.max_sdk_version:
+                max_req = str(meta.max_sdk_version).strip()
+                max_ok = (
+                    is_version_compatible(max_req, CURRENT_SDK_VERSION)
+                    if max_req[0:1] in ("<", ">", "=", "^", "~")
+                    else parse_semver(CURRENT_SDK_VERSION) <= parse_semver(max_req)
+                )
+                if not max_ok:
+                    record = PluginRecord(
+                        metadata=meta,
+                        directory_path=plugin_dir,
+                        entrypoint_module=entrypoint,
+                        state=PluginState.INCOMPATIBLE,
+                        error_message=f"SDK version mismatch: requires SDK <= {meta.max_sdk_version}, current is {CURRENT_SDK_VERSION}"
+                    )
+                    self._plugins[meta.plugin_id] = record
+                    return record
+
             # If already loaded and not reloading, return existing record; if reloading, unload first
             if meta.plugin_id in self._plugins:
                 existing = self._plugins[meta.plugin_id]
@@ -229,10 +263,12 @@ class PluginManager:
             return record
 
         module_name = f"apex_plugin_{meta.plugin_id if meta else os.path.basename(plugin_dir)}"
+        added_sys_path = False
         try:
             # Ensure plugin directory is in sys.path temporarily for local imports
             if plugin_dir not in sys.path:
                 sys.path.insert(0, plugin_dir)
+                added_sys_path = True
 
             spec = importlib.util.spec_from_file_location(module_name, entry_path)
             if spec is None or spec.loader is None:
@@ -244,7 +280,7 @@ class PluginManager:
 
             # Discover IVisionPlugin or exported VisionToolBase classes
             plugin_cls: Optional[Type[IVisionPlugin]] = None
-            discovered_tools: List[Type[VisionToolBase]] = []
+            attr_tools: List[Type[VisionToolBase]] = []
 
             for attr_name in dir(mod):
                 attr = getattr(mod, attr_name)
@@ -253,17 +289,24 @@ class PluginManager:
                         plugin_cls = attr
                     elif issubclass(attr, VisionToolBase) and attr is not VisionToolBase:
                         if getattr(attr, "tool_name", "BaseTool") != "BaseTool":
-                            discovered_tools.append(attr)
+                            attr_tools.append(attr)
 
+            discovered_tools: List[Type[VisionToolBase]] = []
             if plugin_cls is not None:
                 if meta is None:
                     meta = plugin_cls.get_metadata()
-                plugin_tools = plugin_cls.register_tools()
-                for pt in plugin_tools:
+                # Preserve explicit pipeline order from register_tools() first
+                for pt in plugin_cls.register_tools():
                     if pt not in discovered_tools:
                         discovered_tools.append(pt)
-                # Invoke on_load
-                plugin_cls.on_load()
+                for at in attr_tools:
+                    if at not in discovered_tools:
+                        discovered_tools.append(at)
+                # Invoke on_load and respect explicit False
+                if plugin_cls.on_load() is False:
+                    raise RuntimeError("Plugin on_load() returned False")
+            else:
+                discovered_tools = attr_tools
 
             if not meta:
                 meta = PluginMetadata(
@@ -274,9 +317,22 @@ class PluginManager:
                 )
 
             # Register discovered tools into the core Apex Vision registry
+            from apex_vision.core.registry import _TOOL_REGISTRY
             registered_tools = []
             for tool_cls in discovered_tools:
-                # Assign default category from plugin metadata if tool category is generic
+                existing_cls = _TOOL_REGISTRY.get(tool_cls.tool_name)
+                if existing_cls is not None:
+                    existing_pid = self._tool_to_plugin.get(
+                        tool_cls.tool_name, getattr(existing_cls, "plugin_id", "builtin")
+                    )
+                    if existing_pid != meta.plugin_id:
+                        logger.warning(
+                            f"Skipping colliding tool '{tool_cls.tool_name}' from plugin '{meta.plugin_id}' "
+                            f"(already registered by '{existing_pid}')."
+                        )
+                        continue
+                # Always stamp plugin_id and assign default category if generic
+                tool_cls.plugin_id = meta.plugin_id
                 if getattr(tool_cls, "category", "General") in ("General", "Custom"):
                     tool_cls.category = meta.category
                 register_tool(tool_cls)
@@ -297,6 +353,12 @@ class PluginManager:
 
         except Exception as e:
             logger.exception(f"Error executing plugin module {entry_path}: {e}")
+            if added_sys_path:
+                try:
+                    sys.path.remove(plugin_dir)
+                except ValueError:
+                    pass
+            sys.modules.pop(module_name, None)
             record = PluginRecord(
                 metadata=meta or PluginMetadata(os.path.basename(plugin_dir), os.path.basename(plugin_dir), "0.0.0", "Unknown"),
                 directory_path=plugin_dir,

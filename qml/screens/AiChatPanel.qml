@@ -61,7 +61,7 @@ Rectangle {
                     width: Math.min(250, chipRow.width + 8); height: 24
                     activeFocusOnTab: true
                     Keys.onPressed: function (e) { var act = e.key === Qt.Key_Space || e.key === Qt.Key_Return; if (act) root.openQuickPicker(); e.accepted = act }
-                    Rectangle { anchors.fill: parent; radius: Theme.radiusControl; color: chipMouse.containsMouse || quick.visible ? "#c8ccd0" : "transparent"
+                    Rectangle { anchors.fill: parent; radius: Theme.radiusControl; color: chipMouse.containsMouse || quick.visible ? Theme.surface3 : "transparent"
                         border.width: modelChip.activeFocus ? 2 : 0; border.color: Theme.primary }
                     Row { id: chipRow; x: 4; anchors.verticalCenter: parent.verticalCenter; spacing: 3
                         Text { objectName: "aiSubtitle"; text: root.svc ? root.svc.subtitle : "Claude \· claude-sonnet-5-5"
@@ -83,7 +83,7 @@ Rectangle {
                 id: dots
                 objectName: "aiMenuButton"
                 width: 28; height: 28; radius: Theme.radiusControl
-                color: dotMouse.containsMouse || menu.visible ? "#c8ccd0" : "transparent"
+                color: dotMouse.containsMouse || menu.visible ? Theme.surface3 : "transparent"
                 border.width: activeFocus ? 2 : 0
                 border.color: Theme.primary
                 activeFocusOnTab: true
@@ -101,7 +101,7 @@ Rectangle {
             Rectangle {
                 objectName: "aiCloseButton"
                 width: 28; height: 28; radius: Theme.radiusControl
-                color: closeMouse.containsMouse ? "#c8ccd0" : "transparent"
+                color: closeMouse.containsMouse ? Theme.surface3 : "transparent"
                 border.width: activeFocus ? 2 : 0
                 border.color: Theme.primary
                 activeFocusOnTab: true

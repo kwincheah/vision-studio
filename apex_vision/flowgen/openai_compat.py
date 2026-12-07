@@ -168,6 +168,7 @@ class OpenAICompatClient:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         client = self._http or httpx.Client(timeout=self._timeout)
+        owns_client = self._http is None
         try:
             with client.stream("POST", self.base_url + "/chat/completions", headers=headers, json=payload) as resp:
                 if resp.status_code >= 400:
@@ -188,6 +189,9 @@ class OpenAICompatClient:
             err = APIConnectionError(f"Could not reach {self.base_url}")
             err.user_message = f"Could not reach {self.base_url}. Check the address and your connection."
             raise err from None
+        finally:
+            if owns_client:
+                client.close()
 
     @staticmethod
     def _error(status: int, body: str) -> ProviderError:

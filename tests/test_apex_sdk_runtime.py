@@ -138,6 +138,8 @@ def test_motion_gate_idle_bypass_latency_and_statuses():
 
 
 def test_shared_onnx_session_pool_reused_across_procedures():
+    if not (ROOT / "plugins" / "theft_recognition_plugin").is_dir():
+        pytest.skip("External theft_recognition_plugin not installed")
     ensure_theft_plugin_loaded()
     sg_models = Path(r"C:\Users\winch\Downloads\StoreGuard\models")
     pose_onnx = sg_models / "yolo11n-pose.onnx"
@@ -210,6 +212,8 @@ def test_procedure_live_param_mutation_and_runtime_engine(tmp_path: Path):
 def test_dynamic_batch_onnx_pose_and_bag_parity():
     import sys
 
+    if not (ROOT / "plugins" / "theft_recognition_plugin").is_dir():
+        pytest.skip("External theft_recognition_plugin not installed")
     ensure_theft_plugin_loaded()
     sg_models = Path(r"C:\Users\winch\Downloads\StoreGuard\models")
     pose_onnx = sg_models / "yolo11n-pose.onnx"
@@ -240,6 +244,8 @@ def test_dynamic_batch_broker_coalesces_concurrent_threads():
     import sys
     from concurrent.futures import ThreadPoolExecutor
 
+    if not (ROOT / "plugins" / "theft_recognition_plugin").is_dir():
+        pytest.skip("External theft_recognition_plugin not installed")
     ensure_theft_plugin_loaded()
     broker_mod = sys.modules["apex_plugin_theft_recognition_plugin.batch_broker"]
     seen_batches = []

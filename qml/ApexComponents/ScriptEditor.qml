@@ -197,7 +197,7 @@ Item {
                 activeFocusOnTab: !root.readOnly
                 color: "transparent"
                 selectionColor: Theme.primary
-                selectedTextColor: "#ffffff"
+                selectedTextColor: Theme.inkOnAccent
                 font.family: Theme.monoFamily
                 font.pixelSize: Theme.fontBody
                 cursorVisible: activeFocus

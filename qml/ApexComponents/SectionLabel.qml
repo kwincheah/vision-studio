@@ -23,6 +23,6 @@ Item {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         height: 1
-        color: "#cfd4d8"
+        color: Theme.hairline
     }
 }

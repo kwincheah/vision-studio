@@ -12,6 +12,7 @@ and normalisation, so a module needs no setup beyond the file path. Everything i
 import ast
 import json
 import os
+import sys
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -49,6 +50,78 @@ def resolve_torch_device(device: str = "auto") -> str:
     return "cpu"
 
 
+_DLL_DIR_HANDLES: List[Any] = []
+_DLL_PRELOAD_LOCK = threading.Lock()
+_DLL_PRELOADED = False
+
+
+def _ensure_gpu_dlls_preloaded() -> None:
+    """Register pip-installed NVIDIA/PyTorch DLL directories on Windows and call ort.preload_dlls()."""
+    global _DLL_PRELOADED
+    if _DLL_PRELOADED:
+        return
+    with _DLL_PRELOAD_LOCK:
+        if _DLL_PRELOADED:
+            return
+        _DLL_PRELOADED = True
+        if os.name == "nt":
+            seen_dirs = set()
+            cand_dirs: List[str] = []
+            for base in list(sys.path):
+                if not base or not os.path.isdir(base):
+                    continue
+                nv_root = os.path.join(base, "nvidia")
+                if os.path.isdir(nv_root):
+                    try:
+                        for sub in os.listdir(nv_root):
+                            bdir = os.path.join(nv_root, sub, "bin")
+                            if os.path.isdir(bdir):
+                                cand_dirs.append(bdir)
+                    except OSError:
+                        pass
+                torch_lib = os.path.join(base, "torch", "lib")
+                if os.path.isdir(torch_lib):
+                    cand_dirs.append(torch_lib)
+            cur_path = os.environ.get("PATH", "")
+            add_to_path: List[str] = []
+            for d in cand_dirs:
+                nd = os.path.normcase(os.path.abspath(d))
+                if nd in seen_dirs:
+                    continue
+                seen_dirs.add(nd)
+                if hasattr(os, "add_dll_directory"):
+                    try:
+                        _DLL_DIR_HANDLES.append(os.add_dll_directory(d))
+                    except OSError:
+                        pass
+                if d not in cur_path:
+                    add_to_path.append(d)
+            if add_to_path:
+                os.environ["PATH"] = os.pathsep.join(add_to_path) + (os.pathsep + cur_path if cur_path else "")
+        try:
+            import onnxruntime as ort
+            if hasattr(ort, "preload_dlls"):
+                ort.preload_dlls()
+        except Exception:
+            pass
+
+
+_DML_EXEC_LOCK = threading.Lock()
+
+
+def get_dml_exec_lock() -> threading.Lock:
+    """Shared lock serializing DirectML InferenceSession.run() calls across sessions."""
+    return _DML_EXEC_LOCK
+
+
+def is_dml_in_providers(providers: Sequence[Any]) -> bool:
+    for p in providers or ():
+        name = p[0] if isinstance(p, (list, tuple)) and p else p
+        if name == "DmlExecutionProvider":
+            return True
+    return False
+
+
 def resolve_onnx_device(
     device: str = "cpu",
     *,
@@ -56,8 +129,9 @@ def resolve_onnx_device(
     trt_cache_dir: Optional[str] = None,
     trt_fp16: bool = True,
 ) -> Tuple[List[Any], bool]:
-    """Resolve 'auto'/'cpu'/'cuda'/'cuda:N' into ONNX Runtime execution providers and GPU flag."""
+    """Resolve 'auto'/'cpu'/'cuda'/'cuda:N'/'dml' into ONNX Runtime execution providers and GPU flag."""
     req = str(device or "cpu").strip().lower() or "cpu"
+    _ensure_gpu_dlls_preloaded()
     try:
         import onnxruntime as ort
         available = ort.get_available_providers()
@@ -66,10 +140,12 @@ def resolve_onnx_device(
 
     has_cuda = "CUDAExecutionProvider" in available
     has_trt = "TensorrtExecutionProvider" in available
+    has_dml = "DmlExecutionProvider" in available
     want_trt = bool(use_tensorrt or os.environ.get("APEX_TRT_ENABLE", "0") == "1")
+    explicit_dml = req in ("dml", "directml")
     if req == "cpu":
         return ["CPUExecutionProvider"], False
-    if req == "auto" or req.startswith("cuda"):
+    if req in ("auto", "gpu", "dml", "directml") or req.startswith("cuda"):
         dev_id = 0
         has_explicit_dev = False
         if ":" in req:
@@ -80,7 +156,7 @@ def resolve_onnx_device(
                 has_explicit_dev = False
 
         providers: List[Any] = []
-        if want_trt and has_trt:
+        if not explicit_dml and want_trt and has_trt:
             cache_dir = trt_cache_dir or os.path.join(os.path.expanduser("~"), ".apex_vision", "trt_cache")
             try:
                 os.makedirs(cache_dir, exist_ok=True)
@@ -97,8 +173,10 @@ def resolve_onnx_device(
                     },
                 )
             )
-        if has_cuda:
+        if not explicit_dml and has_cuda:
             providers.append(("CUDAExecutionProvider", {"device_id": dev_id}) if has_explicit_dev else "CUDAExecutionProvider")
+        if has_dml:
+            providers.append(("DmlExecutionProvider", {"device_id": dev_id}) if has_explicit_dev else "DmlExecutionProvider")
         if providers:
             providers.append("CPUExecutionProvider")
             return providers, True
@@ -106,7 +184,8 @@ def resolve_onnx_device(
 
 
 def get_onnx_execution_capabilities() -> Dict[str, Any]:
-    """Report ONNX Runtime providers including CUDA and TensorRT availability."""
+    """Report ONNX Runtime providers including CUDA, TensorRT, and DirectML availability."""
+    _ensure_gpu_dlls_preloaded()
     try:
         import onnxruntime as ort
         available = list(ort.get_available_providers())
@@ -116,6 +195,7 @@ def get_onnx_execution_capabilities() -> Dict[str, Any]:
         "available_providers": available,
         "cuda_available": "CUDAExecutionProvider" in available,
         "tensorrt_available": "TensorrtExecutionProvider" in available,
+        "dml_available": "DmlExecutionProvider" in available,
     }
 
 
@@ -263,6 +343,8 @@ class DLModel:
         self.meta: Dict[str, Any] = {}
         self._session = None
         self._net = None
+        self._lock = threading.Lock()
+        self._uses_dml = False
         self.backend = ""
         self.input_name = "input"
         self.input_shape: List[Any] = []
@@ -324,6 +406,10 @@ class DLModel:
             providers, using_gpu = resolve_onnx_device(device)
             opts = ort.SessionOptions()
             opts.log_severity_level = 3
+            if is_dml_in_providers(providers):
+                opts.enable_mem_pattern = False
+                opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+                self._uses_dml = True
             self._session = ort.InferenceSession(self.path, sess_options=opts, providers=providers)
             inp = self._session.get_inputs()[0]
             self.input_name, self.input_shape = inp.name, list(inp.shape)
@@ -355,9 +441,15 @@ class DLModel:
         blob = np.ascontiguousarray(blob, dtype=np.float32)
         try:
             if self._session is not None:
-                return [np.asarray(o) for o in self._session.run(None, {self.input_name: blob})]
-            self._net.setInput(blob)
-            out = self._net.forward(self._out_names)
+                if self._uses_dml:
+                    with get_dml_exec_lock():
+                        outs = self._session.run(None, {self.input_name: blob})
+                else:
+                    outs = self._session.run(None, {self.input_name: blob})
+                return [np.asarray(o) for o in outs]
+            with self._lock:
+                self._net.setInput(blob)
+                out = self._net.forward(self._out_names)
             return [np.asarray(o) for o in (out if isinstance(out, (list, tuple)) else [out])]
         except Exception as exc:                            # noqa: BLE001
             want = "x".join(str(d) if isinstance(d, int) and d > 0 else "N" for d in self.input_shape) if self.input_shape else "?"

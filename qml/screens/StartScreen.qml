@@ -55,7 +55,7 @@ Rectangle {
             delegate: Rectangle {
                 width: leftCol.width; height: 46
                 radius: Theme.radiusPanel
-                color: mouseA.containsMouse ? "#ffffff" : Theme.panelAlt
+                color: mouseA.containsMouse ? Theme.surface3 : Theme.panelAlt
                 border.width: 1; border.color: Theme.fieldBorder
                 Rectangle { width: 4; height: parent.height; color: modelData.c }
                 Row {
@@ -78,8 +78,8 @@ Rectangle {
             delegate: Rectangle {
                 width: leftCol.width; height: 36
                 radius: Theme.radiusPanel
-                color: tplMouse.containsMouse ? "#ffffff" : Theme.panelAlt
-                border.width: 1; border.color: "#d8dcdf"
+                color: tplMouse.containsMouse ? Theme.surface3 : Theme.panelAlt
+                border.width: 1; border.color: Theme.hairline
                 Row {
                     anchors.verticalCenter: parent.verticalCenter
                     x: 14; spacing: 10
@@ -134,7 +134,7 @@ Rectangle {
                     width: ListView.view.width
                     height: visible ? 68 : 0
                     visible: root.filter === "" || modelData.name.toLowerCase().indexOf(root.filter) >= 0
-                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: "#e2e6e9" }
+                    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.hairline }
                     Text { x: 14; y: 12; text: modelData.name; font.family: Theme.fontFamily; font.pixelSize: Theme.fontSubtitle; font.weight: Font.DemiBold; color: Theme.textPrimary }
                     Rectangle { x: 14 + 220; y: 12; width: 50; height: 20; radius: 3; color: Theme.okBg; visible: false }
                     Text { x: 14; y: 40; text: modelData.path; font.family: Theme.monoFamily; font.pixelSize: Theme.fontCaption; color: Theme.textSecondary; elide: Text.ElideMiddle; width: parent.width - 28 }

@@ -343,13 +343,15 @@ class AIGenService(QObject):
         self._busy = True
         self.changed.emit()
         agent = self._agent
+        self._running_agent = agent
         self._thread = threading.Thread(target=lambda: agent.run_turn(text, self._event.emit), daemon=True)
         self._thread.start()
 
     @pyqtSlot()
     def stop(self):
-        if self._agent:
-            self._agent.cancel()
+        target = getattr(self, "_running_agent", None) or self._agent
+        if target:
+            target.cancel()
 
     @pyqtSlot()
     def newChat(self):  # noqa: N802
@@ -402,6 +404,7 @@ class AIGenService(QObject):
             last["text"] += ("\n\n" if last["text"] else "") + ev["message"]
         elif kind == "done":
             self._busy = False
+            self._running_agent = None
         self.changed.emit()
 
     # ---- results

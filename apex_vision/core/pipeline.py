@@ -661,12 +661,14 @@ class VisionPipeline:
         self,
         global_vars: Optional[Dict[str, Any]] = None,
         on_step_callback: Optional[Callable[[str, ToolExecutionResult], None]] = None,
-        global_lock: Optional[threading.RLock] = None
+        global_lock: Optional[threading.RLock] = None,
+        cancel_event: Optional[threading.Event] = None,
+        trigger_flow: Optional[Callable[[str], Any]] = None,
     ) -> Dict[str, ToolExecutionResult]:
         """
         Execute all enabled tools in topological sequence.
         Transfers outputs along connections, shares global variables,
-        and enforces flow timeouts and branch filtering.
+        and enforces flow timeouts, cancellation, and branch filtering.
         """
         if not self.enabled:
             return {}
@@ -683,10 +685,14 @@ class VisionPipeline:
             "flow_name": self.name,
             # what Time Consuming needs: when the flow began, what has run so far (live), in what order, and the modules' names
             "flow_started": start_time,
+            "flow_deadline": start_time + (self.flow_timeout_ms / 1000.0),
+            "cancel_event": cancel_event,
             "results": results,
             "order": list(self.execution_order),
             "node_names": {nid: n.name for nid, n in self.nodes.items()},
         }
+        if trigger_flow is not None:
+            global_ctx["trigger_flow"] = trigger_flow
 
         timed_out = False
         done: set = set()
@@ -696,6 +702,17 @@ class VisionPipeline:
             node = self.nodes.get(node_id)
             if not node:
                 return None
+
+            if cancel_event is not None and cancel_event.is_set():
+                res = ToolExecutionResult(
+                    status=ToolStatus.BYPASS,
+                    message="Cancelled",
+                    elapsed_ms=0.0,
+                )
+                results[node_id] = res
+                if on_step_callback:
+                    on_step_callback(node_id, res)
+                return res
 
             # Timeout enforcement (Manual p. 93 Flow Timeout)
             elapsed_so_far = (time.perf_counter() - start_time) * 1000.0
@@ -754,6 +771,7 @@ class VisionPipeline:
 
         def run_group(gid: str) -> None:
             """Run a Group: its modules once, or round a loop, then report the group as a whole."""
+            nonlocal timed_out
             gnode = self.nodes[gid]
             members = self.group_members(gid)
             done.update(members)
@@ -771,6 +789,11 @@ class VisionPipeline:
             loops, broke, last = 0, False, lo
             t_group = time.perf_counter()
             for n, i in enumerate(indices):
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                if (time.perf_counter() - start_time) * 1000.0 > self.flow_timeout_ms:
+                    timed_out = True
+                    break
                 last = i
                 data_cache[gid] = {"Cycle": i, "Loops": loops, "Broke": False}
                 bypassed_branches.difference_update(members)             # every pass starts with all of its modules switched on
@@ -781,11 +804,17 @@ class VisionPipeline:
                 if loop and bool(gnode.get_param("break_enable")) and self._group_should_break(gnode, gid, data_cache):
                     broke = True
                     break
-                if timed_out:
+                if timed_out or (cancel_event is not None and cancel_event.is_set()):
                     break
                 if interval > 0 and n < len(indices) - 1:
                     remaining = (self.flow_timeout_ms - (time.perf_counter() - start_time) * 1000.0) / 1000.0
-                    time.sleep(max(0.0, min(interval, remaining)))
+                    wait_s = max(0.0, min(interval, remaining))
+                    if wait_s > 0:
+                        if cancel_event is not None:
+                            if cancel_event.wait(timeout=wait_s):
+                                break
+                        else:
+                            time.sleep(wait_s)
             inner = [results[m] for m in members if m in results and results[m].status != ToolStatus.BYPASS]
             statuses = {r.status for r in inner}
             worst = ToolStatus.ERROR if ToolStatus.ERROR in statuses else ToolStatus.TIMEOUT if ToolStatus.TIMEOUT in statuses else ToolStatus.NG if ToolStatus.NG in statuses else ToolStatus.OK
@@ -892,6 +921,7 @@ class SolutionManager:
         #: ProjectState.snapshot, which leaves them out of the comparison.
         self.runtime_globals: Set[str] = set()
         self._globals_lock = threading.RLock()
+        self._trigger_tls = threading.local()
         # Initialize default main flow
         self.add_flow("Flow1")
 
@@ -1036,12 +1066,23 @@ class SolutionManager:
             return self.global_variables.get(name, default)
 
     def trigger_flow(self, flow_name: str) -> Dict[str, ToolExecutionResult]:
-        """Triggers a specific flow by name (Manual p. 588 Trigger Module)."""
+        """Triggers a specific flow by name (Manual p. 588 Trigger Module) with cycle/depth protection."""
         if flow_name in self.flows and self.flows[flow_name].enabled:
-            return self.flows[flow_name].execute_flow(
-                global_vars=self.global_variables,
-                global_lock=self._globals_lock,
-            )
+            stack = getattr(self._trigger_tls, "stack", None)
+            if stack is None:
+                stack = []
+                self._trigger_tls.stack = stack
+            if flow_name in stack or len(stack) >= 8:
+                raise RuntimeError(f"Recursive or overly deep flow trigger: {' -> '.join(stack + [flow_name])}")
+            stack.append(flow_name)
+            try:
+                return self.flows[flow_name].execute_flow(
+                    global_vars=self.global_variables,
+                    global_lock=self._globals_lock,
+                    trigger_flow=self.trigger_flow,
+                )
+            finally:
+                stack.pop()
         return {}
 
     def execute_all_flows(self, parallel: bool = True) -> Dict[str, Dict[str, ToolExecutionResult]]:
@@ -1054,6 +1095,7 @@ class SolutionManager:
                 fname: flow.execute_flow(
                     global_vars=self.global_variables,
                     global_lock=self._globals_lock,
+                    trigger_flow=self.trigger_flow,
                 )
                 for fname, flow in enabled
             }
@@ -1065,6 +1107,7 @@ class SolutionManager:
                     flow.execute_flow,
                     global_vars=self.global_variables,
                     global_lock=self._globals_lock,
+                    trigger_flow=self.trigger_flow,
                 ): fname
                 for fname, flow in enabled
             }

@@ -13,7 +13,7 @@
         <Property name="run_interval_ms" type="float">50.0</Property>
         <Property name="stop_on_ng" type="bool">false</Property>
         <Property name="flow_timeout_ms" type="float">5000.0</Property>
-        <Property name="execution_count" type="int">36</Property>
+        <Property name="execution_count" type="int">39</Property>
       </Properties>
       <Nodes>
         <Node instance_id="node_source" tool_name="Image Source" name="01_ImageAcquisition" category="Acquisition" enabled="true">

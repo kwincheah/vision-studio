@@ -463,69 +463,73 @@ class MvsCameraDriver(CameraDriverBase):
         self._last_frame_time = 0.0
 
     def open(self) -> Tuple[bool, str]:
-        if self.is_connected:
-            return True, "Already connected"
+        with self._io_lock:
+            if self.is_connected:
+                return True, "Already connected"
 
-        # Try opening via real MVS SDK if available and device is not virtual
-        if self.sdk_loader.is_sdk_available and not self.device_info.device_id.startswith("virtual_"):
-            try:
-                # Real hardware open logic via ctypes
-                p_handle = ctypes.c_void_p()
-                # If we have device info pointer
-                dev_ptr = getattr(self.device_info, "_mvs_c_dev_ptr", None)
-                if dev_ptr is not None:
-                    ret = self.sdk_loader.dll.MV_CC_CreateHandle(ctypes.byref(p_handle), dev_ptr)
-                    if ret == MV_OK and p_handle.value is not None:
-                        ret_open = self.sdk_loader.dll.MV_CC_OpenDevice(p_handle, 1, 0)
-                        if ret_open == MV_OK:
-                            self.handle = p_handle
-                            self.is_hardware_active = True
-                            self.is_connected = True
-                            # Start grabbing
-                            self.sdk_loader.dll.MV_CC_StartGrabbing(self.handle)
-                            return True, f"Connected to Hikrobot Hardware '{self.device_info.name}' (MVS SDK Native)"
-            except Exception as e:
-                logger.warning(f"Native MVS open failed, falling back to emulated mode: {e}")
+            # Try opening via real MVS SDK if available and device is not virtual
+            if self.sdk_loader.is_sdk_available and not self.device_info.device_id.startswith("virtual_"):
+                try:
+                    # Real hardware open logic via ctypes
+                    p_handle = ctypes.c_void_p()
+                    # If we have device info pointer
+                    dev_ptr = getattr(self.device_info, "_mvs_c_dev_ptr", None)
+                    if dev_ptr is not None:
+                        ret = self.sdk_loader.dll.MV_CC_CreateHandle(ctypes.byref(p_handle), dev_ptr)
+                        if ret == MV_OK and p_handle.value is not None:
+                            ret_open = self.sdk_loader.dll.MV_CC_OpenDevice(p_handle, 1, 0)
+                            if ret_open == MV_OK:
+                                self.handle = p_handle
+                                self.is_hardware_active = True
+                                self.is_connected = True
+                                # Start grabbing
+                                self.sdk_loader.dll.MV_CC_StartGrabbing(self.handle)
+                                return True, f"Connected to Hikrobot Hardware '{self.device_info.name}' (MVS SDK Native)"
+                except Exception as e:
+                    logger.warning(f"Native MVS open failed, falling back to emulated mode: {e}")
 
-        # Fallback: High-Fidelity MVS Emulation
-        self.is_hardware_active = False
-        self.is_connected = True
-        return True, f"Connected to Hikrobot MVS Driver ({self.device_info.name}) [MVS Emulated Mode]"
+            # Fallback: High-Fidelity MVS Emulation
+            self.is_hardware_active = False
+            self.is_connected = True
+            return True, f"Connected to Hikrobot MVS Driver ({self.device_info.name}) [MVS Emulated Mode]"
 
     def close(self):
-        if self.is_hardware_active and self.handle and self.sdk_loader.dll:
-            try:
-                self.sdk_loader.dll.MV_CC_StopGrabbing(self.handle)
-                self.sdk_loader.dll.MV_CC_CloseDevice(self.handle)
-                self.sdk_loader.dll.MV_CC_DestroyHandle(self.handle)
-            except Exception:
-                pass
-            self.handle = None
-            self.is_hardware_active = False
+        with self._io_lock:
+            if self.is_hardware_active and self.handle and self.sdk_loader.dll:
+                try:
+                    self.sdk_loader.dll.MV_CC_StopGrabbing(self.handle)
+                    self.sdk_loader.dll.MV_CC_CloseDevice(self.handle)
+                    self.sdk_loader.dll.MV_CC_DestroyHandle(self.handle)
+                except Exception:
+                    pass
+                self.handle = None
+                self.is_hardware_active = False
 
-        self.is_connected = False
+            self.is_connected = False
 
     def set_exposure(self, exposure_us: float) -> bool:
-        self.exposure_time_us = float(exposure_us)
-        if self.is_hardware_active and self.handle and self.sdk_loader.dll:
-            try:
-                c_key = ctypes.c_char_p(b"ExposureTime")
-                c_val = ctypes.c_float(self.exposure_time_us)
-                self.sdk_loader.dll.MV_CC_SetFloatValue(self.handle, c_key, c_val)
-            except Exception:
-                pass
-        return True
+        with self._io_lock:
+            self.exposure_time_us = float(exposure_us)
+            if self.is_hardware_active and self.handle and self.sdk_loader.dll:
+                try:
+                    c_key = ctypes.c_char_p(b"ExposureTime")
+                    c_val = ctypes.c_float(self.exposure_time_us)
+                    self.sdk_loader.dll.MV_CC_SetFloatValue(self.handle, c_key, c_val)
+                except Exception:
+                    return False
+            return True
 
     def set_gain(self, gain: float) -> bool:
-        self.gain = float(gain)
-        if self.is_hardware_active and self.handle and self.sdk_loader.dll:
-            try:
-                c_key = ctypes.c_char_p(b"Gain")
-                c_val = ctypes.c_float(self.gain)
-                self.sdk_loader.dll.MV_CC_SetFloatValue(self.handle, c_key, c_val)
-            except Exception:
-                pass
-        return True
+        with self._io_lock:
+            self.gain = float(gain)
+            if self.is_hardware_active and self.handle and self.sdk_loader.dll:
+                try:
+                    c_key = ctypes.c_char_p(b"Gain")
+                    c_val = ctypes.c_float(self.gain)
+                    self.sdk_loader.dll.MV_CC_SetFloatValue(self.handle, c_key, c_val)
+                except Exception:
+                    return False
+            return True
 
     def set_trigger_mode(self, mode: str) -> bool:
         self.trigger_mode = mode
@@ -563,34 +567,37 @@ class MvsCameraDriver(CameraDriverBase):
             if not ok:
                 return False, None, msg
 
-        # 1. Hardware acquisition via MVS C SDK
-        if self.is_hardware_active and self.handle and self.sdk_loader.dll:
-            try:
-                buf_size = self.width * self.height * 3
-                raw_buf = (ctypes.c_ubyte * buf_size)()
-                frame_info = MV_FRAME_OUT_INFO_EX()
-                ret = self.sdk_loader.dll.MV_CC_GetOneFrameTimeout(
-                    self.handle,
-                    ctypes.cast(raw_buf, ctypes.c_char_p),
-                    ctypes.c_uint(buf_size),
-                    ctypes.byref(frame_info),
-                    ctypes.c_uint(int(timeout_ms))
-                )
-                if ret == MV_OK:
-                    w = frame_info.nWidth
-                    h = frame_info.nHeight
-                    if frame_info.enPixelType == PixelType_Gvsp_Mono8:
-                        frame = np.ctypeslib.as_array(raw_buf, shape=(h, w)).copy()
-                        if self.pixel_format == "BGR8":
-                            frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
-                    elif frame_info.enPixelType == PixelType_Gvsp_BGR8_Packed:
-                        frame = np.ctypeslib.as_array(raw_buf, shape=(h, w, 3)).copy()
-                    else:
-                        frame = np.ctypeslib.as_array(raw_buf, shape=(h, w)).copy()
-                        frame = cv2.cvtColor(frame, cv2.COLOR_BAYER_RG2BGR)
-                    return True, frame, "OK"
-            except Exception as e:
-                logger.error(f"MVS hardware acquisition exception: {e}")
+        with self._io_lock:
+            # 1. Hardware acquisition via MVS C SDK
+            if self.is_hardware_active and self.handle and self.sdk_loader.dll:
+                try:
+                    buf_size = self.width * self.height * 3
+                    raw_buf = (ctypes.c_ubyte * buf_size)()
+                    frame_info = MV_FRAME_OUT_INFO_EX()
+                    ret = self.sdk_loader.dll.MV_CC_GetOneFrameTimeout(
+                        self.handle,
+                        ctypes.cast(raw_buf, ctypes.c_char_p),
+                        ctypes.c_uint(buf_size),
+                        ctypes.byref(frame_info),
+                        ctypes.c_uint(int(timeout_ms))
+                    )
+                    if ret == MV_OK:
+                        w = frame_info.nWidth
+                        h = frame_info.nHeight
+                        if frame_info.enPixelType == PixelType_Gvsp_Mono8:
+                            frame = np.ctypeslib.as_array(raw_buf, shape=(h, w)).copy()
+                            if self.pixel_format == "BGR8":
+                                frame = cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)
+                        elif frame_info.enPixelType == PixelType_Gvsp_BGR8_Packed:
+                            frame = np.ctypeslib.as_array(raw_buf, shape=(h, w, 3)).copy()
+                        else:
+                            frame = np.ctypeslib.as_array(raw_buf, shape=(h, w)).copy()
+                            frame = cv2.cvtColor(frame, cv2.COLOR_BAYER_RG2BGR)
+                        return True, frame, "OK"
+                    return False, None, f"MVS hardware acquisition failed (code {ret:#x})"
+                except Exception as e:
+                    logger.error(f"MVS hardware acquisition exception: {e}")
+                    return False, None, f"MVS hardware acquisition exception: {e}"
 
         # 2. High-Fidelity MVS Emulation acquisition
         self._frame_count += 1

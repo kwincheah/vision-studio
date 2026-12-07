@@ -84,6 +84,32 @@ def _is_picture(value) -> bool:
     return isinstance(value, np.ndarray) and value.ndim in (2, 3)
 
 
+_PLUGIN_PALETTE = [
+    "#6c8cff", "#34d399", "#f59e0b", "#f472b6",
+    "#38bdf8", "#a78bfa", "#fb7185", "#2dd4bf",
+]
+
+
+def _plugin_accent_color(plugin_id: str, custom_color: str = "") -> str:
+    c = (custom_color or "").strip()
+    if len(c) == 7 and c.startswith("#"):
+        return c
+    idx = sum(ord(ch) for ch in (plugin_id or "plugin")) % len(_PLUGIN_PALETTE)
+    return _PLUGIN_PALETTE[idx]
+
+
+def _tool_monogram(tool_name: str, short_label: str = "") -> str:
+    sl = (short_label or "").strip()
+    if sl:
+        return sl[:2].upper()
+    parts = [p for p in (tool_name or "").replace("-", " ").replace("_", " ").split() if p]
+    if len(parts) >= 2:
+        return (parts[0][0] + parts[1][0]).upper()
+    if parts:
+        return parts[0][:2].upper()
+    return "PL"
+
+
 class AppBackend(QObject):
     #: The Display Setup colour every module starts with (the signature amber).  Kept here
     #: so the render path does not need to import the tool base.
@@ -93,7 +119,7 @@ class AppBackend(QObject):
     startPageRequested = pyqtSignal()
     workspaceRequested = pyqtSignal()
     _all_cycle = pyqtSignal(str, object)    # a flow finished one cycle inside Run all flows (flow name, payload)
-    _all_done = pyqtSignal()
+    _all_done = pyqtSignal(int)             # carries run_id so stale coordinators are ignored
     closeApproved = pyqtSignal()            # the window may close (nothing unsaved, or the user decided)
     confirmRequested = pyqtSignal(str)      # unsaved edits would be lost - ask the user first
     commMessage = pyqtSignal(str, str)      # a communication device with a flow to run received a message (device, text)
@@ -177,7 +203,16 @@ class AppBackend(QObject):
         del self._undo[:-50]
         self._redo.clear()
 
+    def _drain_before_edit(self) -> None:
+        """Stop/drain in-flight workers before mutating the live pipeline or solution."""
+        if self._all_active:
+            self.stopAll()
+        if self.engine.busy:
+            self.engine.wait_for_run(timeout=2.0)
+
     def _restore(self, snapshot: str) -> None:
+        self._drain_before_edit()
+        self.engine.stop()
         prev_flow = self._solution.active_flow_name
         self._solution = SolutionManager.from_dict(json.loads(snapshot))
         from apex_vision.core import comm_manager
@@ -526,10 +561,12 @@ class AppBackend(QObject):
 
     @pyqtProperty("QVariantList", notify=changed)
     def globalVariables(self):  # noqa: N802
-        runtime = self._solution.runtime_globals
+        with self._solution._globals_lock:
+            runtime = set(self._solution.runtime_globals)
+            items = list(self._solution.global_variables.items())
         return [{"name": k, "type": type(v).__name__, "value": str(v),
                  "runtime": k in runtime}
-                for k, v in self._solution.global_variables.items()]
+                for k, v in items]
 
     @pyqtProperty("QVariantMap", notify=changed)
     def flowSettings(self):  # noqa: N802
@@ -543,17 +580,145 @@ class AppBackend(QObject):
 
     @pyqtProperty("QVariantList", notify=changed)
     def toolCategories(self):  # noqa: N802
-        """Tool box content from the live registry, so plugin tools show up too."""
+        """Tool box content from the live registry: 14 built-in categories + 1 grouped Plugins entry."""
         if self._tool_categories_cache is not None:
             return self._tool_categories_cache
-        from apex_vision.core.registry import list_categories
+        from apex_vision.core.registry import CATEGORY_ORDER, list_categories, _TOOL_REGISTRY
+        from apex_vision.sdk.manager import PluginManager
+
         icons = {"Acquisition": "camera", "Image Processing": "image", "Color Processing": "palette", "Location": "target", "Measurement": "measure",
                  "Image Generation": "roi", "Calibration": "grid", "Calculation": "variable", "Recognition": "text", "Defect Detection": "shield",
                  "Deep Learning": "layers", "Division and Combination": "table", "Logic Tools": "logic", "Communication": "comm"}
-        self._tool_categories_cache = [
-            {"name": name, "icon": icons.get(name, "list"), "tools": list(tools)}
-            for name, tools in list_categories().items()
-        ]
+
+        pm = PluginManager.get_instance()
+        records_by_id = {rec.metadata.plugin_id: rec for rec in pm.list_plugins()}
+
+        builtin_cats = []
+        plugin_tool_names_seen: set = set()
+        cats = list_categories()
+
+        for name, tools in cats.items():
+            if name not in CATEGORY_ORDER:
+                continue
+            builtin_names = []
+            details = []
+            for tname in tools:
+                cls = _TOOL_REGISTRY.get(tname)
+                pid = getattr(cls, "plugin_id", "builtin") if cls is not None else "builtin"
+                if pid != "builtin":
+                    continue
+                builtin_names.append(tname)
+                details.append({
+                    "name": tname,
+                    "description": getattr(cls, "description", "") if cls is not None else "",
+                    "category": name,
+                    "icon": getattr(cls, "icon", "") or icons.get(name, "list"),
+                    "isPlugin": False,
+                })
+            if builtin_names:
+                builtin_cats.append({
+                    "name": name,
+                    "icon": icons.get(name, "list"),
+                    "isPluginCategory": False,
+                    "tools": builtin_names,
+                    "toolDetails": details,
+                })
+
+        # Build grouped plugin packages in each plugin's declared registration order
+        plugin_groups = []
+        all_plugin_tool_names: List[str] = []
+
+        for rec in pm.list_plugins():
+            meta = rec.metadata
+            color = _plugin_accent_color(meta.plugin_id, getattr(meta, "color", ""))
+            group_tools = []
+            for tool_cls in rec.tools:
+                tname = getattr(tool_cls, "tool_name", "")
+                if not tname or getattr(tool_cls, "toolbox_hidden", False) or tname not in _TOOL_REGISTRY:
+                    continue
+                if tname in plugin_tool_names_seen:
+                    continue
+                plugin_tool_names_seen.add(tname)
+                all_plugin_tool_names.append(tname)
+                tcat = getattr(tool_cls, "category", meta.category) or meta.category
+                ttag = getattr(tool_cls, "tag", "") or tcat
+                group_tools.append({
+                    "name": tname,
+                    "description": getattr(tool_cls, "description", "") or "",
+                    "category": tcat,
+                    "tag": ttag,
+                    "monogram": _tool_monogram(tname, getattr(tool_cls, "short_label", "")),
+                    "color": color,
+                    "icon": getattr(tool_cls, "icon", "") or getattr(meta, "icon", "") or "",
+                    "pluginId": meta.plugin_id,
+                    "pluginName": meta.name,
+                    "tags": list(meta.tags or []),
+                })
+            if group_tools:
+                plugin_groups.append({
+                    "pluginId": meta.plugin_id,
+                    "name": meta.name,
+                    "version": meta.version,
+                    "author": meta.author,
+                    "description": meta.description,
+                    "category": meta.category,
+                    "color": color,
+                    "icon": getattr(meta, "icon", "") or "",
+                    "tags": list(meta.tags or []),
+                    "tools": group_tools,
+                })
+
+        # Catch any non-builtin or custom-category tool registered directly without PluginManager
+        orphan_tools = []
+        for name, tools in cats.items():
+            for tname in tools:
+                if tname in plugin_tool_names_seen:
+                    continue
+                cls = _TOOL_REGISTRY.get(tname)
+                pid = getattr(cls, "plugin_id", "builtin") if cls is not None else "builtin"
+                if pid != "builtin" or name not in CATEGORY_ORDER:
+                    plugin_tool_names_seen.add(tname)
+                    all_plugin_tool_names.append(tname)
+                    rec = records_by_id.get(pid)
+                    pname = rec.metadata.name if rec else "Custom Plugins"
+                    color = _plugin_accent_color(pid)
+                    orphan_tools.append({
+                        "name": tname,
+                        "description": getattr(cls, "description", "") if cls is not None else "",
+                        "category": name,
+                        "tag": getattr(cls, "tag", "") or name if cls is not None else name,
+                        "monogram": _tool_monogram(tname, getattr(cls, "short_label", "") if cls is not None else ""),
+                        "color": color,
+                        "icon": (getattr(cls, "icon", "") if cls is not None else "") or "",
+                        "pluginId": pid,
+                        "pluginName": pname,
+                        "tags": [],
+                    })
+        if orphan_tools:
+            plugin_groups.append({
+                "pluginId": "custom_plugins",
+                "name": "Custom Plugins",
+                "version": "1.0.0",
+                "author": "",
+                "description": "Tools registered outside a plugin manifest.",
+                "category": "Custom Plugins",
+                "color": _plugin_accent_color("custom_plugins"),
+                "icon": "",
+                "tags": [],
+                "tools": orphan_tools,
+            })
+
+        if plugin_groups:
+            builtin_cats.append({
+                "name": "Plugins",
+                "icon": "plugin",
+                "isPluginCategory": True,
+                "pluginCount": len(plugin_groups),
+                "tools": all_plugin_tool_names,
+                "pluginGroups": plugin_groups,
+            })
+
+        self._tool_categories_cache = builtin_cats
         return self._tool_categories_cache
 
     # ------------------------------------------------------------------ hooks for the services
@@ -565,6 +730,7 @@ class AppBackend(QObject):
         """Run ``edit(pipeline)`` as one undoable change, then re-run the flow."""
         if not self._editable():
             return
+        self._drain_before_edit()
         self._push_undo()
         edit(self._pipeline)
         self._freeze_layout()
@@ -765,6 +931,9 @@ class AppBackend(QObject):
 
     @pyqtProperty("QVariantList", notify=changed)
     def nodes(self):
+        from apex_vision.sdk.manager import PluginManager
+        pm = PluginManager.get_instance()
+        records_by_id = {rec.metadata.plugin_id: rec for rec in pm.list_plugins()}
         pipe = self._pipeline
         positions = self._positions(pipe)
         out = []
@@ -773,6 +942,11 @@ class AppBackend(QObject):
             res = pipe.last_results.get(nid)
             status = "FAIL" if (res is not None and res.status in (ToolStatus.NG, ToolStatus.ERROR)) else "PASS"
             x, y = positions.get(nid, (50.0, 50.0))
+            pid = getattr(node, "plugin_id", "builtin") or "builtin"
+            is_plugin = pid != "builtin"
+            rec = records_by_id.get(pid) if is_plugin else None
+            plugin_name = rec.metadata.name if rec is not None else (pid if is_plugin else "")
+            plugin_color = _plugin_accent_color(pid, getattr(rec.metadata, "color", "") if rec is not None else "") if is_plugin else ""
             out.append({
                 "id": nid,
                 "title": node.name.replace("_", " ", 1),
@@ -781,6 +955,9 @@ class AppBackend(QObject):
                 "ms": float(res.elapsed_ms) if res is not None else 0.0,
                 "x": x, "y": y,
                 "group": pipe.group_of(nid),
+                "isPlugin": is_plugin,
+                "pluginName": plugin_name,
+                "pluginColor": plugin_color,
                 "inputs": [{"name": n, "type": _PORT_KIND.get(p.data_type, "region"), "dtype": p.data_type.name}
                            for n, p in node.inputs.items()],
                 "outputs": [{"name": n, "type": _PORT_KIND.get(p.data_type, "region"), "dtype": p.data_type.name}
@@ -834,6 +1011,7 @@ class AppBackend(QObject):
             return "Choose a Group module."
         if pipe.nodes[node_id].tool_name == "Group":
             return "A Group cannot be put inside another Group."
+        self._drain_before_edit()
         self._push_undo()
         pipe.set_group(node_id, group_id or "")
         shown = lambda n: n.replace("_", " ", 1)  # noqa: E731
@@ -916,6 +1094,9 @@ class AppBackend(QObject):
             self._all_active = False
             self._all_workers = {}
             self._all_run_id += 1
+        self.engine.stop()
+        if self.engine.busy:
+            self.engine.wait_for_run(timeout=2.0)
         self._solution = solution
         self._project.path = path
         self._start_comm(solution)
@@ -1245,6 +1426,7 @@ class AppBackend(QObject):
     def addTool(self, tool_name):  # noqa: N802
         if not self._editable():
             return
+        self._drain_before_edit()
         self._push_undo()
         pipe = self._pipeline
         existing = self._positions(pipe)
@@ -1279,6 +1461,7 @@ class AppBackend(QObject):
         src, old = pipe.nodes.get(from_id), pipe.nodes.get(old_to_id)
         if src is None or old is None or not self._editable():
             return False
+        self._drain_before_edit()
         try:
             old_port = list(old.inputs)[old_to_index]
         except IndexError:
@@ -1314,6 +1497,7 @@ class AppBackend(QObject):
         src, dst = pipe.nodes.get(from_id), pipe.nodes.get(to_id)
         if src is None or dst is None or not self._editable():
             return False
+        self._drain_before_edit()
         try:
             from_port, to_port = list(src.outputs)[from_index], list(dst.inputs)[to_index]
         except IndexError:
@@ -1334,6 +1518,7 @@ class AppBackend(QObject):
         dst = pipe.nodes.get(to_id)
         if dst is None or not self._editable():
             return
+        self._drain_before_edit()
         try:
             port = list(dst.inputs)[to_index]
         except IndexError:
@@ -1349,6 +1534,7 @@ class AppBackend(QObject):
         node = pipe.nodes.get(node_id)
         if node is None or not self._editable():
             return
+        self._drain_before_edit()
         self._push_undo()
         pipe.remove_node(node_id)
         if self._selected == node_id:
@@ -1500,13 +1686,20 @@ class AppBackend(QObject):
         dev = comm_manager.get_manager().devices.get(device)
         if dev is None or not dev.trigger_flow:
             return
-        self._solution.global_variables["g_LastMessage"] = text
-        flow = self._solution.flows.get(dev.trigger_flow)
+        sol = self._solution
+        with sol._globals_lock:
+            sol.global_variables["g_LastMessage"] = text
+        flow = sol.flows.get(dev.trigger_flow)
         if flow is not None and flow.enabled:
-            if dev.trigger_flow == self._solution.active_flow_name:
+            if dev.trigger_flow == sol.active_flow_name:
                 self.run()
             else:
-                self._solution.trigger_flow(dev.trigger_flow)
+                target = dev.trigger_flow
+                threading.Thread(
+                    target=lambda: sol.trigger_flow(target),
+                    name=f"comm-trigger-{target}",
+                    daemon=True,
+                ).start()
             self.changed.emit()
 
     @pyqtProperty("QVariantList", notify=changed)
@@ -1574,7 +1767,8 @@ class AppBackend(QObject):
             self._notify(f"'{text}' is not a valid {kind.lower()}")
             return
         self._push_undo()
-        self._solution.global_variables[name] = value
+        with self._solution._globals_lock:
+            self._solution.global_variables[name] = value
         self._notify(f"Variable {name} = {value}")
 
     @pyqtSlot(str, bool, result=bool)
@@ -1600,10 +1794,13 @@ class AppBackend(QObject):
 
     @pyqtSlot(str)
     def removeGlobal(self, name):  # noqa: N802
-        if name in self._solution.global_variables and self._editable():
+        with self._solution._globals_lock:
+            exists = name in self._solution.global_variables
+        if exists and self._editable():
             self._push_undo()
-            del self._solution.global_variables[name]
-            self._solution.runtime_globals.discard(name)
+            with self._solution._globals_lock:
+                self._solution.global_variables.pop(name, None)
+                self._solution.runtime_globals.discard(name)
             self._notify(f"Removed {name}")
 
     @pyqtSlot(float, float, bool, bool)
@@ -1729,6 +1926,7 @@ class AppBackend(QObject):
         node = self._pipeline.nodes.get(node_id)
         if node is None or key not in node.parameters or not self._editable():
             return False
+        self._drain_before_edit()
         if hasattr(value, "toVariant"):                       # a JS array / object arrives as QJSValue
             value = value.toVariant()
         old = node.parameters[key]
@@ -2007,10 +2205,11 @@ class AppBackend(QObject):
             while self.engine.busy and not self._all_stop:       # wait for any single-flow cycle to finish cleanly
                 time.sleep(0.01)
             if self._all_stop or self._solution is not sol or self._all_run_id != run_id:
-                try:
-                    self._all_done.emit()
-                except RuntimeError:
-                    pass
+                if self._all_run_id == run_id:
+                    try:
+                        self._all_done.emit(run_id)
+                    except RuntimeError:
+                        pass
                 return
 
             if not self._all_loop:
@@ -2047,7 +2246,7 @@ class AppBackend(QObject):
 
             if self._all_run_id == run_id:
                 try:
-                    self._all_done.emit()
+                    self._all_done.emit(run_id)
                 except RuntimeError:
                     pass
 
@@ -2075,7 +2274,9 @@ class AppBackend(QObject):
             self._flow_stats[name] = (verdict, float(flow.last_flow_time_ms))
             self.changed.emit()
 
-    def _on_all_done(self) -> None:
+    def _on_all_done(self, run_id: int = -1) -> None:
+        if run_id != -1 and run_id != self._all_run_id:
+            return
         stopped = self._all_stop
         self._all_active = self._all_stop = False
         self._all_flows = []

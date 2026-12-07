@@ -186,17 +186,24 @@ class RunEngine(QObject):
         self.ticks = 0
         self._thread: Optional[threading.Thread] = None
         self._payload: Optional[dict] = None
+        self._cancel_event = threading.Event()
         self._worker_done.connect(self._on_worker_done)
 
     # ------------------------------------------------------------------ execution
     @staticmethod
-    def compute_cycle(pipeline, solution) -> dict:
+    def compute_cycle(pipeline, solution, cancel_event: Optional[threading.Event] = None) -> dict:
         """One cycle. Touches only core objects, never a widget."""
         import time
         t0 = time.perf_counter()
         try:
             lock = getattr(solution, "_globals_lock", None)
-            results = pipeline.execute_flow(global_vars=solution.global_variables, global_lock=lock)
+            trig = getattr(solution, "trigger_flow", None)
+            results = pipeline.execute_flow(
+                global_vars=solution.global_variables,
+                global_lock=lock,
+                cancel_event=cancel_event,
+                trigger_flow=trig,
+            )
             try:
                 script_error = solution.run_global_script(results, flow_name=getattr(pipeline, "name", None))
             except TypeError:
@@ -214,7 +221,8 @@ class RunEngine(QObject):
     def request_run(self) -> None:
         """Run the active flow now - asynchronously unless the host disabled it."""
         if not self._is_async():
-            self._finish(self.compute_cycle(self._get_pipeline(), self._get_solution()))
+            self._cancel_event.clear()
+            self._finish(self.compute_cycle(self._get_pipeline(), self._get_solution(), cancel_event=self._cancel_event))
             return
         if self.busy:
             self.pending = True          # coalesce: one more run once this one finishes
@@ -225,11 +233,12 @@ class RunEngine(QObject):
         pipeline, solution = self._get_pipeline(), self._get_solution()
         self.busy = True
         self._payload = None
+        self._cancel_event.clear()
         self.cycle_started.emit()
         self.state_changed.emit()
 
         def work():
-            self._payload = self.compute_cycle(pipeline, solution)
+            self._payload = self.compute_cycle(pipeline, solution, cancel_event=self._cancel_event)
             try:
                 self._worker_done.emit()
             except RuntimeError:         # the engine was destroyed while the cycle was running
@@ -248,11 +257,17 @@ class RunEngine(QObject):
             self.pending = False
             self.request_run()
 
-    def wait_for_run(self) -> None:
-        """Block until any in-flight cycle has ended and been shown (before the flow is edited)."""
+    def wait_for_run(self, timeout: float = 5.0) -> bool:
+        """Block up to ``timeout`` seconds until any in-flight cycle has ended and been shown."""
         thread = self._thread
         if self.busy and thread is not None:
-            thread.join()
+            thread.join(timeout=timeout)
+            if thread.is_alive():
+                import logging
+                logging.getLogger("apex_vision.controller").warning(
+                    f"wait_for_run timed out after {timeout:.1f}s while flow-executor is still running"
+                )
+                return False
             payload, self._payload = self._payload, None
             self.busy = False
             self.pending = False
@@ -260,12 +275,19 @@ class RunEngine(QObject):
                 self._finish(payload)
             else:
                 self.state_changed.emit()
+        return True
 
     def _finish(self, payload: dict) -> None:
         current = payload["pipeline"] is self._get_pipeline()
         if current:
             self.cycle_finished.emit(payload)
             self._after_cycle(self.payload_ok(payload))
+        else:
+            # Pipeline was replaced mid-run; clear strip/live flags so RunEngine does not stay stuck busy.
+            self.batch = None
+            self.strip_active = False
+            self.live = False
+            self.stopping = False
         self.state_changed.emit()
 
     # ------------------------------------------------------------------ Run button
@@ -310,6 +332,7 @@ class RunEngine(QObject):
         return running, running and self.stopping
 
     def stop(self) -> None:
+        self._cancel_event.set()
         self.batch = None
         self.live = False
         self.strip_active = False

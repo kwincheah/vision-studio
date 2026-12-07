@@ -495,7 +495,12 @@ def send_data(t, ctx):
     if ctx.get("Data") is None:
         return err("nothing to send: connect the data")
     if str(t.get_param("target")) == "Global Variable":
-        _globals(ctx)[name] = ctx.get("Data")
+        glock = ctx.get("global", {}).get("global_lock")
+        if glock is not None:
+            with glock:
+                _globals(ctx)[name] = ctx.get("Data")
+        else:
+            _globals(ctx)[name] = ctx.get("Data")
         return ok(f"global variable {name} set", Sent=1, Queue_Length=0)
     if str(t.get_param("target")) == "Communication Device":
         from apex_vision.core import comm_manager
@@ -521,10 +526,18 @@ def receive_data(t, ctx):
     if not name:
         return err("no name chosen: type the name of the variable or queue")
     if src == "Global Variable":
-        gv = _globals(ctx)
-        if name not in gv:
-            return ng(f"no global variable called {name}", Has_Data=0, Queue_Length=0)
-        d = gv[name]
+        glock = ctx.get("global", {}).get("global_lock")
+        if glock is not None:
+            with glock:
+                gv = _globals(ctx)
+                if name not in gv:
+                    return ng(f"no global variable called {name}", Has_Data=0, Queue_Length=0)
+                d = gv[name]
+        else:
+            gv = _globals(ctx)
+            if name not in gv:
+                return ng(f"no global variable called {name}", Has_Data=0, Queue_Length=0)
+            d = gv[name]
         return ok(f"read global variable {name}", Data=d, Text=stringify(d), Has_Data=1, Queue_Length=0)
     if src == "Communication Device":
         from apex_vision.core import comm_manager

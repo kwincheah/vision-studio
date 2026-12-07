@@ -7,7 +7,7 @@ Run:  python qml/tools/make_icons.py
 import os
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "images"))
-TONES = {"light": "#f0f2f4", "dark": "#1a2024", "accent": "#0078b0", "white": "#ffffff"}
+TONES = {"light": "#8a8f98", "dark": "#d0d6e0", "accent": "#828fff", "white": "#f7f8f8"}
 
 #: name -> SVG body on a 24x24 canvas; ``{c}`` is the stroke colour
 ICONS = {
@@ -51,6 +51,7 @@ ICONS = {
     "copy": '<rect x="8" y="8" width="11" height="12" rx="2"/><path d="M5 16V6a2 2 0 0 1 2-2h8"/>',
     "download": '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
     "trash": '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
+    "plugin": '<path d="M14 4a2 2 0 1 1 2 2h2a1 1 0 0 1 1 1v3a2 2 0 1 0 0 4v3a1 1 0 0 1-1 1h-3a2 2 0 1 1-4 0H6a1 1 0 0 1-1-1v-3a2 2 0 1 1 0-4V7a1 1 0 0 1 1-1h2a2 2 0 1 1 2-2z"/>',
 }
 
 

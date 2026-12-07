@@ -40,7 +40,7 @@ DialogFrame {
         }
         Rectangle {
             width: parent.width; height: parent.height - 26
-            color: Theme.panelAlt; border.width: 1; border.color: "#c0c4c8"
+            color: Theme.panelAlt; border.width: 1; border.color: Theme.hairline
 
             // ---- installed
             Row {
@@ -59,7 +59,7 @@ DialogFrame {
                 }
                 Column { width: parent.width * 0.42 - 12; height: parent.height; spacing: 8
                     SectionLabel { width: parent.width; text: "Plugin Details & Exported Tools" }
-                    Rectangle { width: parent.width; height: parent.height - 30; color: "#c0c4c8"; radius: 4
+                    Rectangle { width: parent.width; height: parent.height - 30; color: Theme.surface1; radius: 4
                         Text { x: 10; y: 10; width: parent.width - 20; wrapMode: Text.WordWrap
                             text: { installedTable.currentRow; return root.detail() }
                             font.family: Theme.monoFamily; font.pixelSize: Theme.fontBody; color: Theme.textPrimary } }
@@ -90,7 +90,7 @@ DialogFrame {
                 FormRow { width: 260; label: "Branch"; TextBox { id: branchField; width: 260; text: "main" } }
                 AppButton { text: root.busy ? "Working..." : "Download, Validate & Install"; kind: "primary"; width: 230; enabledState: !root.busy
                     onClicked: if (root.service) root.service.installGithub(repoField.text, branchField.text) }
-                Rectangle { width: parent.width; height: parent.height - 190; color: "#c0c4c8"; radius: 4; clip: true
+                Rectangle { width: parent.width; height: parent.height - 190; color: Theme.surface1; radius: 4; clip: true
                     Text { x: 10; y: 10; width: parent.width - 20; wrapMode: Text.WordWrap; text: root.log; font.family: Theme.monoFamily; font.pixelSize: Theme.fontBody; color: Theme.textPrimary } }
             }
             // ---- creator

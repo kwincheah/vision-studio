@@ -174,6 +174,12 @@ class FlowAgent:
                     if self._cancel.is_set():
                         break
                     emit({"type": "text", "delta": chunk})
+                if self._cancel.is_set():
+                    close_fn = getattr(stream, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                    emit({"type": "notice", "message": "Stopped."})
+                    return
                 final = stream.get_final_message()
             usage = getattr(final, "usage", None)
             if usage is not None:

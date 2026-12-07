@@ -315,12 +315,28 @@ class TriggerTool(VisionToolBase):
 
         # Trigger through global context if available
         g_ctx = context.get("global", {})
+        trig = g_ctx.get("trigger_flow")
         sol = g_ctx.get("solution")
-        if sol and hasattr(sol, "trigger_flow"):
+        if callable(trig):
+            sub_res = trig(target_flow)
+            if isinstance(sub_res, dict):
+                for r in sub_res.values():
+                    if getattr(r, "status", None) == ToolStatus.ERROR and "Recursive" in str(getattr(r, "message", "")):
+                        return ToolExecutionResult(
+                            status=ToolStatus.ERROR,
+                            message=r.message,
+                            outputs={"Status": "ERROR"},
+                        )
+            msg = f"Triggered sub-flow '{target_flow}'"
+        elif sol and hasattr(sol, "trigger_flow"):
             sol.trigger_flow(target_flow)
             msg = f"Triggered sub-flow '{target_flow}'"
         else:
-            msg = f"Trigger signal active for sub-flow '{target_flow}'"
+            return ToolExecutionResult(
+                status=ToolStatus.ERROR,
+                message=f"Cannot trigger sub-flow '{target_flow}': no solution trigger callback in context",
+                outputs={"Status": "ERROR"},
+            )
 
         return ToolExecutionResult(
             status=ToolStatus.OK,

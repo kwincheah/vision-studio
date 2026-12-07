@@ -71,7 +71,7 @@ DialogFrame {
             height: parent.height
             spacing: 8
             Rectangle {
-                width: parent.width; height: 20; color: "#fbeccf"; radius: 3; border.width: 1; border.color: Theme.warnText
+                width: parent.width; height: 20; color: Theme.warnBg; radius: 3; border.width: 1; border.color: Theme.warnText
                 Text { anchors.centerIn: parent; text: root.cam ? root.cam.sdkStatus : "Hikrobot MVS C SDK: Not installed (emulated mode)"; font.family: Theme.fontFamily; font.pixelSize: Theme.fontCaption; color: Theme.warnText }
             }
             SectionLabel { width: parent.width; text: "Live Preview" }

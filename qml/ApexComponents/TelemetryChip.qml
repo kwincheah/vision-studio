@@ -19,6 +19,7 @@ Rectangle {
         anchors.centerIn: parent
         text: root.text
         font.family: Theme.fontFamily
+        font.features: Theme.tabularNums
         font.pixelSize: Theme.fontCaption
         font.weight: root.emphasis ? Font.DemiBold : Font.Normal
         color: root.emphasis ? Theme.textPrimary : Theme.textSecondary
